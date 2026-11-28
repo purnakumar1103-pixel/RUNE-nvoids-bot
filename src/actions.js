@@ -77,6 +77,15 @@ export function editQueued(id, edits = {}) {
   logEvent('info', 'edited_queued', app.job_id, `Edited a queued email (still in line) → ${to}`);
 }
 
+// Save a draft's CC choice when the picker changes, even before approval.
+export function setDraftCc(id, raw) {
+  const app = mustGet(id);
+  if (!['draft', 'failed'].includes(app.status)) throw new Error(`Can't edit CC: it is ${app.status}`);
+  const emails = normalizeCcEmails(String(raw ?? '')).filter(c => c.toLowerCase() !== app.to_email.toLowerCase());
+  updateApp(app.id, { cc_emails: emails.join(',') });
+  return { emails };
+}
+
 // Your status with a vendor: RTR given, submitted, interview, offer, placed, not interested.
 export const VENDOR_STATUSES = { rtr: 'RTR given', submitted: 'Submitted', interview: 'Interview', offer: 'Offer', placed: 'Placed', not_interested: 'Not interested' };
 export function setVendorStatus({ address, status, on_date = '', note = '' }) {

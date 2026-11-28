@@ -10,23 +10,23 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config, ROOT } from './config.js';
 import { db, getState, setState, logEvent } from './db.js';
-import { sendTestToSelf, verifyEmail, HISTORY_PATH, setCcEmails, getCcEmails } from './email.js';
-import { listResumeFiles } from './resumes.js';
+import { sendTestToSelf, verifyEmail, HISTORY_PATH, setCcEmails, getCcEmails, getCcContacts, addCcContact, removeCcContact } from './email.js';
+import { listResumeFiles, resumeSkillSections } from './resumes.js';
 import { pollOnce, rescue, rematchLowMatch } from './pipeline.js';
 import { queueStatus, setSendingPaused } from './mailer.js';
-import { approve, cancelQueued, skip, resolveHold, setLock, removeLock, rematch, rematchAll, rematchSome, rematchStatus, stopRematch, editQueued, setVendorStatus, addBlacklist, removeBlacklist } from './actions.js';
+import { approve, cancelQueued, skip, resolveHold, setLock, removeLock, rematch, rematchAll, rematchSome, rematchStatus, stopRematch, editQueued, setDraftCc, setVendorStatus, addBlacklist, removeBlacklist } from './actions.js';
 import { addManualJob } from './manual.js';
 import {
   esc, table, jobTitle, layout, counts, reviewPage, REVIEW_SCRIPT, draftView, emailView,
   overviewPage, sentPage, vendorsPage, logsPage, healthPage,
-  freshItems, scrapedPage,
+  freshItems, reviewSnapshot, scrapedPage,
 } from './ui.js';
 
 // ── Search ───────────────────────────────────────────────────────────────────
 // One box, everything: job/manual numbers, titles, recruiter names and emails, companies, phone numbers
 // (digits only, so "609-459-0206" = "(609) 459 0206"), the JD text, email subjects and bodies, resume
 // folders, vendor locks and the log. Exact phrase first, then every word anywhere.
-const STATUS_LABEL = { draft: 'draft', queued: 'queued', sending: 'sending', sent: 'sent', held: 'held', failed: 'failed', skipped: 'skipped', expired: 'expired (not sent)' };
+const STATUS_LABEL = { draft: 'draft', queued: 'queued', sending: 'sending', sent: 'sent', held: 'held', failed: 'failed', skipped: 'skipped', expired: 'expired (not sent)', duplicate: 'duplicate (not sent)' };
 
 function openLink(j) {
   if (!j.app_id) return j.source === 'manual' ? '' : `<a href="${esc(j.url)}" target="_blank" rel="noopener">posting</a>`;
@@ -142,11 +142,30 @@ export function startServer() {
   for (const [from, to] of [['/drafts', '/review'], ['/add', '/manual'], ['/applied', '/sent'], ['/log', '/logs'], ['/jobs', '/scraped']]) app.get(from, (_req, res) => res.redirect(to));
 
   // Draft loaded into the work area
-  app.get('/api/card/:id', (req, res) => {
+  app.get('/api/card/:id', async (req, res) => {
     const a = appById(req.params.id);
     if (!a) return res.json({ ok: false, html: '' });
     const j = jobById(a.job_id);
-    res.json({ ok: true, html: ['draft', 'held', 'failed'].includes(a.status) ? draftView(a, j) : emailView(a, j) });
+    const html = ['draft', 'held', 'failed'].includes(a.status) ? await draftView(a, j) : emailView(a, j);
+    res.json({ ok: true, status: a.status, html });
+  });
+  app.get('/api/resume-sections/:id', async (req, res) => {
+    const a = appById(req.params.id);
+    if (!a) return res.json({ ok: false, error: 'Draft not found' });
+    const folder = String(req.query.folder ?? '');
+    const resume = listResumeFiles().find(r => r.folder === folder);
+    if (!resume) return res.json({ ok: false, error: 'Resume not found' });
+    const ranked = JSON.parse(a.ranking_json || '[]');
+    const candidate = ranked.find(r => r.folder === folder);
+    if (!candidate) return res.json({ ok: false, error: 'This resume is not in the current match list' });
+    const skills = candidate.matched ?? [];
+    const sections = await resumeSkillSections(resume.path, skills);
+    res.json({ ok: true, sections, skills });
+  });
+  app.get('/api/status/:id', (req, res) => {
+    const a = appById(req.params.id);
+    if (!a) return res.json({ ok: false });
+    res.json({ ok: true, status: a.status });
   });
   // Queued email, for the Overview editor
   app.get('/api/queued/:id', (req, res) => {
@@ -173,14 +192,15 @@ export function startServer() {
   });
 
   app.get('/api/fresh', (req, res) => res.json({ ok: true, items: freshItems(req.query.source === 'manual', Number(req.query.after) || 0) }));
-  app.get('/api/summary', (_req, res) => { const c = counts(); res.json({ pending: c.newPostings + c.waiting + c.fix, last_poll_at: getState('last_poll_at'), queue: queueStatus() }); });
+  app.post('/api/review-sync', ok(req => reviewSnapshot(req.body?.manual === true, req.body?.known ?? {})));
+  app.get('/api/summary', (_req, res) => { const c = counts(); res.json({ pending: c.newPostings + c.waiting + c.fix, newPostings: c.newPostings, waiting: c.waiting, manual: c.manual, last_poll_at: getState('last_poll_at'), queue: c.q, held: c.held, failed: c.failed }); });
 
   // Actions
   app.post('/api/poll', ok(() => pollOnce({ force: true })));
   app.post('/api/rescue', ok(req => rescue(Number(req.body?.hours ?? 6))));
   app.post('/api/rematch-low/:id', ok(req => rematchLowMatch(req.params.id)));
   app.post('/api/manual', ok(req => addManualJob(req.body ?? {})));
-  app.post('/api/approve/:id', ok(req => { approve(req.params.id, req.body ?? {}); }));
+  app.post('/api/approve/:id', ok(req => ({ status: approve(req.params.id, req.body ?? {}).status })));
   app.post('/api/skip/:id', ok(req => { skip(req.params.id); }));
   app.post('/api/rematch/:id', ok(req => rematch(req.params.id)));
   app.post('/api/rematch-all', ok(req => rematchAll(String(req.body?.source ?? ''))));
@@ -200,6 +220,7 @@ export function startServer() {
   }));
   app.post('/api/cancel/:id', ok(req => { cancelQueued(req.params.id); }));
   app.post('/api/edit-queued/:id', ok(req => { editQueued(req.params.id, req.body ?? {}); }));
+  app.post('/api/draft-cc/:id', ok(req => setDraftCc(req.params.id, req.body?.emails)));
   app.post('/api/hold/:id', ok(req => { resolveHold(req.params.id, String(req.body?.decision ?? '')); }));
   app.post('/api/locks', ok(req => { setLock(req.body ?? {}); }));
   app.post('/api/locks/:id/delete', ok(req => { removeLock(req.params.id); }));
@@ -212,6 +233,9 @@ export function startServer() {
     logEvent('info', req.body?.on ? 'watcher_paused' : 'watcher_resumed', null, req.body?.on ? 'Watcher paused by you' : 'Watcher resumed');
   }));
   app.post('/api/cc', ok(req => setCcEmails(String(req.body?.emails ?? ''))));
+  app.get('/api/cc-contacts', (_req, res) => res.json({ ok: true, contacts: getCcContacts() }));
+  app.post('/api/cc-contacts', ok(req => addCcContact(req.body?.address)));
+  app.post('/api/cc-contacts/remove', ok(req => removeCcContact(req.body?.address)));
   app.post('/api/verify-email', ok(async () => { const r = await verifyEmail(); if (!r.ok) throw new Error(r.error); }));
   app.post('/api/test-send', ok(async req => {
     const resumes = listResumeFiles();

@@ -31,7 +31,7 @@
   "resistance": {
     "ai":    { "ai": 0,  "cloud": 10, "ds": 20, "gov": 40, "po": 60, "java": 75 },
     "ds":    { "ds": 0,  "ai": 20, "gov": 40, "cloud": 40, "po": 60, "java": 75 },
-    "java":  { "java": 0, "cloud": 30, "ai": 40, "po": 60, "gov": 75, "ds": 75 },
+    "java":  { "java": 0, "cloud": 65, "ai": 85, "po": 85, "gov": 90, "ds": 90 },
     "cloud": { "cloud": 0, "ai": 10, "java": 30, "ds": 50, "gov": 60, "po": 60 },
     "gov":   { "gov": 0, "ai": 25, "ds": 30, "po": 40, "cloud": 60, "java": 75 },
     "po":    { "po": 0, "ai": 30, "gov": 40, "cloud": 50, "java": 50, "ds": 50 }

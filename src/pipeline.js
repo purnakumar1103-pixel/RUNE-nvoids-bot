@@ -45,7 +45,7 @@ async function processJob(id) {
 
 // Match resumes and write the draft. Shared by nvoids postings and JDs you paste in (manual: true).
 // A manual JD is one you chose yourself, so it is never dropped: what would have skipped an nvoids
-// posting (W2-only, not AI/ML, low resume fit) becomes a warning on the draft instead.
+// posting (W2-only, not Java / Spring, low resume fit) becomes a warning on the draft instead.
 export async function makeDraft(job, verdict, { manual = false, matchResult } = {}) {
   const id = job.id;
   const { ranked, method, jdSkills } = matchResult ?? await rankResumes(job.jd_text || job.title, job.title);

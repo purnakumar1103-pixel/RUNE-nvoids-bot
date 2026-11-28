@@ -1,6 +1,6 @@
 # RUNE
 
-Watches [nvoids.com](https://nvoids.com) every minute for new AI/ML requirements. For each one it
+Watches [nvoids.com](https://nvoids.com) every minute for Java / Spring development roles. For each one it
 picks the best resume from the Word files in your resume folder and drafts an email to the recruiter
 with that resume attached. **Nothing is sent until you approve it.** Approved emails then go out
 one at a time, paced like a person, after vendor rules are re-checked. Everything is logged.
@@ -12,8 +12,8 @@ every 60s ─► nvoids listing ─► new job ids only ─► open each posting
                                                      │
                      filters: skip W2/C2H-only, citizens/GC-only, no-H1B, clearance,
                      consultant hotlists & "resume of my consultant" posts, non-engineering
-                     titles (BA/PM/QA/SAP/Salesforce…); keep AI/ML, Java-related and Cloud/DevOps
-                     roles, including postings whose JD mentions Java or its JVM/Spring stack; flag doubtful ones
+                     titles (BA/PM/QA/SAP/Salesforce…); keep Java / Spring roles based on title
+                     or JD stack evidence; flag doubtful ones
                                                      │
               score every resume in Resumes AI\1, \2, … against the JD (local AI model +
               skill keywords; no data leaves your PC). Below MIN_MATCH_SCORE → no draft.
@@ -64,14 +64,19 @@ that, each check only opens postings newer than the last one it saw.
 | **Vendors** | Add, edit or remove **permanent locks**. Shows every vendor you've emailed (sends, this week, last sent, folders sent, today's folder, lock) and the change history. |
 | **All scraped** | Every posting the bot saw, with its status and why it was kept or dropped. |
 | **Log** | Every check, draft, approval, hold, send and error. |
-| **Health** | App status and a **CC recipients** field. Save one or more comma-separated email addresses here; the setting applies immediately and persists across restarts. |
+| **Health** | App status and **default CC recipients** for drafts. These defaults persist across restarts; approved emails keep their own CC choices. |
 
 Header controls: **Pause sending** (the queue waits), **Pause watcher** (stops checking nvoids),
 **Check now**, **Test email to me**, a countdown to the next send, sent today / daily cap, and a
 **DRY RUN** badge when it's on. The pause switches survive restarts.
+Review and Manual lists update automatically every five seconds as drafts arrive or change status.
 
-The CC list can also be set in `.env` as `CC_EMAILS`. Once you save a list in the dashboard's Health
-tab, that saved list takes precedence over `.env`; clear the field and save to remove all CC recipients.
+The default CC list can also be set in `.env` as `CC_EMAILS`. Once you save a list in the dashboard's
+Health tab, that saved list takes precedence over `.env`; clear the field and save to remove the defaults.
+Each draft and queued email also has a **saved CC addresses** dropdown. Check one or more addresses to
+add them to that application's CC field, or type a one-time address directly. Use **Add & select** to
+save a new address for later; adding a suggestion does not automatically CC future applications. Removing
+a saved suggestion does not change CC addresses already selected for an application.
 
 ## Vendor rules
 
@@ -113,8 +118,9 @@ matched literally against each resume. nvoids' auto-generated `Keywords:` line a
 signature are ignored. Low-fit scraped postings retain their ranking and missing-keyword details in
 "All scraped"; older low-fit postings can be re-scored there with the current matcher.
 
-The Review list keeps priority postings separate from standard ones; each group is sorted by the best
-match across your resumes, with the selected resume shown alongside it.
+The Review list keeps priority postings separate from standard ones. Priority is sorted by the best
+match across your resumes; Standard is sorted by posting time, newest first. The selected resume is
+shown alongside each posting.
 
 **Which resume is attached** is set in **`resume-lanes.json`** (edits apply without a restart). Among the
 resumes within `margin` (8) points of the best score, one whose *lane* matches the job title wins; otherwise

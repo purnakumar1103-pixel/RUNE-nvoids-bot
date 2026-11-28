@@ -10,12 +10,13 @@
 // Theme: teal, hot pink, ink black, and coral.
 import { config, emailConfigured, dailyCap, ROOT } from './config.js';
 import { db, getState } from './db.js';
-import { ccFor, getCcEmails, HISTORY_PATH } from './email.js';
-import { listResumeFiles, resumeLabel } from './resumes.js';
+import { ccFor, getCcEmails, getCcContacts, HISTORY_PATH } from './email.js';
+import { listResumeFiles, resumeLabel, resumeSkillSections } from './resumes.js';
 import { draftWarnings, lockFor, lockLabel, parseVendor, todaysFolder, weeklyCount } from './rules.js';
 import { isPriority, queueStatus, queuedInOrder } from './mailer.js';
 import { breakerState } from './pipeline.js';
 import { VENDOR_STATUSES, rematchStatus } from './actions.js';
+import { blacklistTerms, classify } from './filters.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -74,15 +75,16 @@ main{flex:1;min-height:0;display:flex}
 .list{flex:1;overflow-y:auto;overflow-x:hidden;padding:4px 0 20px}
 .group{position:sticky;top:0;z-index:1;padding:8px 12px 6px;font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent2);background:rgba(5,13,12,.97);display:flex;justify-content:space-between}
 .group.hot{color:var(--accent)}.item.pop{animation:popin .6s ease-out}@keyframes popin{from{opacity:0;transform:translateX(-14px);background:rgba(255,62,165,.25)}to{opacity:1;transform:none}}.group.fix{color:var(--warn)}
-.item{display:grid;grid-template-columns:18px 1fr auto;gap:8px;align-items:center;padding:8px 12px;border-left:3px solid transparent;cursor:pointer;outline:none;
-  transition:background .12s,border-color .12s,transform .12s;animation:slide .3s both}
+.item{display:grid;grid-template-columns:18px minmax(0,1fr) minmax(0,38%);gap:8px;align-items:center;padding:8px 12px;border-left:3px solid transparent;cursor:pointer;outline:none;
+  transition:background .12s,border-color .12s,transform .12s,opacity .35s;animation:slide .3s both}
 .item:hover{background:rgba(46,196,160,.07)}.item.active{background:rgba(255,61,127,.12);border-left-color:var(--accent)}
 .item:focus-visible{box-shadow:inset 0 0 0 1px var(--accent2)}
 .item.hot{border-left-color:rgba(255,61,127,.55)}.item.fix{border-left-color:rgba(255,159,107,.6)}
-.item.gone{opacity:.35;pointer-events:none}
-.it-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item.gone{animation:none;opacity:.35;pointer-events:none}
+.it-title{min-width:0;color:var(--ink);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it-sub{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.it-score{text-align:right;font-family:var(--head);font-size:13px;color:var(--accent2)}.it-score small{display:block;font-family:var(--body);font-size:10.5px;color:var(--muted)}
+.it-state{color:var(--accent2);font-weight:600;text-transform:uppercase}
+.it-score{min-width:0;max-width:100%;overflow:hidden;text-align:right;font-family:var(--head);font-size:13px;color:var(--accent2)}.it-score small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--body);font-size:10.5px;color:var(--muted)}
 .item input{accent-color:var(--accent);margin:0}
 .bulk{display:none;gap:6px;align-items:center;font-size:12px;color:var(--muted)}.bulk.on{display:flex}
 .pane{min-height:0;overflow:hidden;display:flex;flex-direction:column;background:rgba(7,17,15,.86)}
@@ -107,8 +109,20 @@ input:hover,select:hover,textarea:hover{border-color:var(--accent2)}input:focus,
 textarea{min-height:210px;resize:vertical}
 pre{white-space:pre-wrap;font:12.5px/1.45 ui-monospace,'Cascadia Code',Consolas,monospace;background:var(--field);border:1px solid var(--line);padding:10px;border-radius:8px;margin:0}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.kw{font-size:12px;color:var(--muted);margin-top:4px}.kw span{display:inline-block;padding:1px 8px;margin:2px;border-radius:4px;border:1px solid var(--line);animation:chip .35s cubic-bezier(.2,1.6,.4,1) both}
+.kw{font-size:12px;color:var(--muted);margin-top:10px;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:rgba(5,13,12,.42)}.kw span{display:inline-block;padding:1px 8px;margin:2px;border-radius:4px;border:1px solid var(--line);animation:chip .35s cubic-bezier(.2,1.6,.4,1) both}
 .kw .m{border-color:var(--accent2);color:var(--accent2)}
+.resume-skill-sections{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-top:5px}.resume-skill-group{min-width:0;padding:5px 6px;border:1px solid var(--line);border-radius:6px}.resume-skill-group b{display:block;color:var(--ink);font-size:11px;margin-bottom:2px}.resume-skill-group .m{padding:1px 6px;margin:1px;font-size:11px}
+.resume-search{margin:3px 0 5px}.resume-search-count{margin:0 0 4px}
+.cc-picker details{margin-top:6px;border:1px solid var(--line);border-radius:8px;background:var(--field)}
+.cc-picker summary{padding:7px 10px;color:var(--accent2);cursor:pointer;font-size:12px}
+.cc-picker details[open] summary{border-bottom:1px solid var(--line)}
+.cc-options{max-height:180px;overflow:auto;padding:5px 9px}
+.cc-option{display:flex;align-items:center;gap:8px;padding:3px 0}
+.cc-option label{flex:1;display:flex;align-items:center;gap:8px;min-width:0;margin:0;font:12px var(--body);text-transform:none;letter-spacing:normal;overflow-wrap:anywhere;cursor:pointer}
+.cc-option button{flex:none;padding:1px 6px}
+.cc-add{display:flex;gap:6px;padding:8px 9px;border-top:1px solid var(--line)}
+.cc-add input{min-width:0}.cc-add button{flex:none}
+.cc-picker [data-cc-message]{display:block;padding:0 9px 7px}
 .badge{display:inline-block;padding:2px 8px;border-radius:3px;font-size:9.5px;font-weight:700;letter-spacing:.1em;border:1px solid currentColor;vertical-align:middle}
 .badge.hot{background:var(--accent);border-color:var(--accent);color:#fff;animation:pulse 1.8s ease-in-out infinite}
 .jd{margin-top:14px}.jd h4{margin:0 0 6px;font:600 10px var(--head);letter-spacing:.14em;color:var(--accent2);text-transform:uppercase}
@@ -156,7 +170,7 @@ th,td{border-bottom:1px solid var(--line);padding:7px 9px;vertical-align:top}tr 
 @keyframes ring{0%{opacity:.9;transform:scale(1)}100%{opacity:0;transform:scale(1.25)}}
 @keyframes chip{from{opacity:0;transform:scale(.6)}to{opacity:1;transform:none}}
 @media (max-width:1100px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.g3{grid-template-columns:1fr 1fr}.search{flex-basis:220px}}
-@media (max-width:820px){.split{grid-template-columns:1fr}.listbar{max-height:40vh}.g3,.g2,.cols{grid-template-columns:1fr}body{overflow:auto}}
+@media (max-width:820px){.split{grid-template-columns:1fr}.listbar{max-height:40vh}.g3,.g2,.cols,.resume-skill-sections{grid-template-columns:1fr}body{overflow:auto}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 `;
 
@@ -167,6 +181,93 @@ async function post(url, data){
   const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Nvoids-Bot':'1'},body:JSON.stringify(data||{})});
   return r.json();
 }
+function ccValues(raw){ return String(raw || '').split(/[;,\\n]/).map(s => s.trim()).filter(Boolean) }
+const ccSaveState = new WeakMap();
+function queueDraftCcSave(picker){
+  const id = picker?.dataset.ccApp;
+  if (!id) return;
+  let state = ccSaveState.get(picker);
+  if (!state) { state = {timer:null, saving:false, pending:false}; ccSaveState.set(picker, state); }
+  clearTimeout(state.timer);
+  state.timer = setTimeout(async () => {
+    if (state.saving) { state.pending = true; return; }
+    state.saving = true;
+    const input = picker.querySelector('[data-cc-value]');
+    const value = input.value;
+    const msg = picker.querySelector('[data-cc-message]');
+    try {
+      const result = await post('/api/draft-cc/' + id, {emails:value});
+      if (input.value === value) {
+        msg.textContent = result.ok ? 'CC selection saved for this draft.' : result.error;
+        msg.className = result.ok ? 'meta ok' : 'meta bad';
+      }
+    } catch { if (input.value === value) { msg.textContent = 'Could not save this draft’s CC selection.'; msg.className = 'meta bad'; } }
+    finally {
+      state.saving = false;
+      if (state.pending || input.value !== value) { state.pending = false; queueDraftCcSave(picker); }
+    }
+  }, 300);
+}
+function syncCcChecks(picker){
+  const selected = new Set(ccValues(picker.querySelector('[data-cc-value]').value).map(s => s.toLowerCase()));
+  for (const box of picker.querySelectorAll('[data-cc-choice]')) box.checked = selected.has(box.value.toLowerCase());
+}
+function setCcChoice(picker, address, on){
+  const input = picker.querySelector('[data-cc-value]');
+  const current = ccValues(input.value).filter(s => on || s.toLowerCase() !== address.toLowerCase());
+  if (on && !current.some(s => s.toLowerCase() === address.toLowerCase())) current.push(address);
+  input.value = current.join(', ');
+  syncCcChecks(picker);
+  queueDraftCcSave(picker);
+}
+function renderCcContacts(contacts){
+  for (const picker of document.querySelectorAll('[data-cc-picker]')) {
+    const options = picker.querySelector('[data-cc-options]');
+    options.replaceChildren();
+    if (!contacts.length) { const empty = document.createElement('span'); empty.className = 'meta'; empty.textContent = 'No saved addresses yet.'; options.append(empty); }
+    for (const address of contacts) {
+      const row = document.createElement('div'); row.className = 'cc-option';
+      const label = document.createElement('label');
+      const box = document.createElement('input'); box.type = 'checkbox'; box.dataset.ccChoice = ''; box.value = address; box.disabled = picker.dataset.ccDisabled === '1';
+      const name = document.createElement('span'); name.textContent = address;
+      label.append(box, name);
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'small'; remove.dataset.ccRemove = ''; remove.dataset.address = address; remove.title = 'Remove saved address'; remove.textContent = '×'; remove.disabled = picker.dataset.ccDisabled === '1';
+      row.append(label, remove); options.append(row);
+    }
+    syncCcChecks(picker);
+  }
+}
+document.addEventListener('input', e => { if (e.target.matches('[data-cc-value]')) syncCcChecks(e.target.closest('[data-cc-picker]')); });
+document.addEventListener('change', e => {
+  if (e.target.matches('[data-cc-choice]')) setCcChoice(e.target.closest('[data-cc-picker]'), e.target.value, e.target.checked);
+  else if (e.target.matches('[data-cc-value]')) queueDraftCcSave(e.target.closest('[data-cc-picker]'));
+});
+document.addEventListener('toggle', async e => {
+  if (!e.target.matches('[data-cc-picker] details') || !e.target.open) return;
+  try { const r = await (await fetch('/api/cc-contacts')).json(); if (r.ok) renderCcContacts(r.contacts); } catch {}
+}, true);
+document.addEventListener('click', async e => {
+  const add = e.target.closest('[data-cc-save]'), remove = e.target.closest('[data-cc-remove]');
+  if (!add && !remove) return;
+  const picker = e.target.closest('[data-cc-picker]');
+  const msg = picker.querySelector('[data-cc-message]');
+  const address = add ? picker.querySelector('[data-cc-add]').value.trim() : remove.dataset.address;
+  const button = add || remove;
+  button.disabled = true;
+  try {
+    const r = await post(add ? '/api/cc-contacts' : '/api/cc-contacts/remove', {address});
+    msg.textContent = r.ok ? (add ? 'Saved and selected for this email.' : 'Removed from saved addresses. This email’s CC field was not changed.') : r.error;
+    msg.className = r.ok ? 'meta ok' : 'meta bad';
+    if (r.ok) {
+      renderCcContacts(r.contacts);
+      if (add) { setCcChoice(picker, r.address, true); picker.querySelector('[data-cc-add]').value = ''; }
+    }
+  } catch { msg.textContent = 'Could not update saved addresses.'; msg.className = 'meta bad'; }
+  finally { button.disabled = false; }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches('[data-cc-add]')) { e.preventDefault(); e.target.closest('[data-cc-picker]').querySelector('[data-cc-save]').click(); }
+});
 async function simple(url, data, btn, confirmText){
   if (confirmText && !confirm(confirmText)) return;
   if (btn) btn.disabled = true;
@@ -208,16 +309,60 @@ async function testSend(b){
   alert(j.ok ? 'Test email sent to your own address. Check your inbox.' : 'Failed: ' + j.error);
 }
 // Live countdown to the next send (header strip and Overview).
-const NEXT_AT = Number(document.body.dataset.nextAt || 0);
 function fmtLeft(ms){ const s = Math.max(0, Math.round(ms/1000)); const m = Math.floor(s/60); return m ? m + 'm ' + String(s%60).padStart(2,'0') + 's' : s + 's' }
 function tick(){
+  const nextAt = Number(document.body.dataset.nextAt || 0);
   for (const el of document.querySelectorAll('[data-countdown]')) {
-    if (!NEXT_AT) { el.textContent = el.dataset.idle || '—'; continue }
-    const left = NEXT_AT - Date.now();
+    if (!nextAt) { el.textContent = el.dataset.idle || '—'; continue }
+    const left = nextAt - Date.now();
     el.textContent = left > 0 ? fmtLeft(left) : 'sending…';
   }
 }
 setInterval(tick, 1000); tick();
+async function refreshQueueIndicators(){
+  try {
+    const summary = await (await fetch('/api/summary')).json();
+    if (!summary.queue) return;
+    const q = summary.queue;
+    const count = document.querySelector('[data-live-queue]');
+    if (count) count.textContent = String(q.queued);
+    const next = document.querySelector('[data-countdown]');
+    if (next) next.dataset.idle = q.queued ? (q.paused ? 'paused' : 'cap reached') : q.waitingLater ? 'scheduled' : 'queue empty';
+    document.body.dataset.nextAt = q.paused || q.dryRun ? 0 : (q.nextAt ?? 0);
+    const sent = document.querySelector('[data-live-sent]');
+    if (sent) sent.textContent = String(q.sentToday);
+    const held = document.querySelector('[data-live-held]');
+    if (held && summary.held !== undefined) held.textContent = String(summary.held);
+    const failed = document.querySelector('[data-live-failed]');
+    if (failed && summary.failed !== undefined) failed.textContent = String(summary.failed);
+    for (const [selector, value] of [['[data-live-new]', summary.newPostings], ['[data-live-wait]', summary.waiting]]) {
+      const el = document.querySelector(selector);
+      if (el && value !== undefined) el.textContent = String(value);
+    }
+    for (const [selector, value] of [['[data-live-review-badge]', summary.pending], ['[data-live-manual-badge]', summary.manual]]) {
+      const el = document.querySelector(selector);
+      if (el && value !== undefined) { el.textContent = String(value); el.style.display = value ? '' : 'none'; }
+    }
+    if (summary.pending !== undefined) document.body.dataset.pending = String(summary.pending);
+    tick();
+  } catch {}
+
+  for (const row of document.querySelectorAll('.item.done-queued')) {
+    try {
+      const status = await (await fetch('/api/status/' + row.dataset.id)).json();
+      const label = row.querySelector('[data-done-label]');
+      if (!label || !status.ok || !status.status) continue;
+      if (status.status === 'sending') { label.textContent = 'sending'; continue }
+      if (status.status !== 'queued' && status.status !== label.textContent) {
+        label.textContent = status.status;
+        row.classList.remove('done-queued');
+        row.classList.add('done-' + status.status);
+      }
+    } catch {}
+  }
+}
+setInterval(refreshQueueIndicators, 5000);
+refreshQueueIndicators();
 // KPI numbers count up on load.
 addEventListener('DOMContentLoaded', () => {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -254,10 +399,21 @@ list.addEventListener('click', e => {
 });
 function move(d){ const all = items(); if (!all.length) return; let i = all.indexOf(current); i = i < 0 ? 0 : Math.max(0, Math.min(all.length - 1, i + d)); openItem(all[i], true) }
 function next(){ const all = items(); const i = all.indexOf(current); return all[i + 1] || all[i - 1] || null }
-function markDone(text){
-  const el = current; if (!el) return;
-  const n = next();
-  el.classList.add('gone'); el.classList.remove('active');
+function markDone(text,id,state='done'){
+  const el = [...list.querySelectorAll('.item')].find(row => row.dataset.id === String(id ?? current?.dataset.id));
+  if (!el) return;
+  const wasCurrent = current === el;
+  const n = wasCurrent ? next() : null;
+  el.classList.add('gone', 'done-' + state); el.classList.remove('active');
+  const sub = el.querySelector('.it-sub');
+  if (sub && state !== 'done' && el.dataset.doneState !== state) {
+    sub.append(document.createTextNode(' · '));
+    const label = document.createElement('span');
+    label.className = 'it-state'; label.dataset.doneLabel = ''; label.textContent = state;
+    sub.append(label);
+    el.dataset.doneState = state;
+  }
+  if (!wasCurrent) return;
   pane.classList.add('idle');
   pane.innerHTML = '<div class="empty"><h3>' + text + '</h3><p>' + (n ? 'Press <kbd>j</kbd> or click the next post on the left.' : 'That was the last one here.') + '</p></div>';
   current = null; history.replaceState(null, '', location.pathname);
@@ -268,25 +424,84 @@ async function approveCard(id, btn){
   for (const el of c.querySelectorAll('[name]')) { if (el.name === 'body') { if (el.value !== el.defaultValue) data.body = el.value } else data[el.name] = el.value }
   btn.disabled = true;
   const j = await post('/api/approve/' + id, data);
-  if (j.ok) markDone('✓ Queued — it goes out in turn after the vendor rules are re-checked');
+  if (j.ok) {
+    markDone('✓ Queued — it goes out in turn after the vendor rules are re-checked', id, j.status || 'queued');
+    refreshQueueIndicators();
+  }
   else { c.querySelector('.msg').innerHTML = '<span class="err"></span>'; c.querySelector('.msg .err').textContent = j.error; btn.disabled = false }
 }
-async function cardAction(url, id, btn, doneText, confirmText){
+async function cardAction(url, id, btn, doneText, confirmText, doneState='done'){
   if (confirmText && !confirm(confirmText)) return;
   if (btn) btn.disabled = true;
   const j = await post(url, {});
   if (!j.ok) { alert(j.error || 'Failed'); if (btn) btn.disabled = false; return }
-  if (doneText) markDone(doneText); else openItem(current);
+  if (doneText) markDone(doneText, id, doneState); else openItem(current);
 }
 async function holdAction(id, decision, btn){
   btn.disabled = true; const j = await post('/api/hold/' + id, {decision});
   if (!j.ok) { alert(j.error); btn.disabled = false; return }
-  if (decision === 'to_draft') openItem(current); else markDone('✓ Done — back in the queue');
+  if (decision === 'to_draft') openItem(current); else markDone('✓ Done — back in the queue', id, 'queued');
 }
-document.addEventListener('change', e => {
+function renderChangedResumeSkills(container, groups, skills, note) {
+  container.replaceChildren();
+  const status = document.createElement('i'); status.textContent = note; container.append(status);
+  container.append(document.createElement('br'));
+  const addChips = (parent, values) => {
+    for (const value of values) { const chip = document.createElement('span'); chip.className = 'm'; chip.textContent = value; parent.append(chip); }
+  };
+  if (!groups.length) {
+    container.append(document.createTextNode('In this resume: '));
+    if (skills.length) addChips(container, skills); else container.append(document.createTextNode('—'));
+    return;
+  }
+  const heading = document.createElement('b'); heading.textContent = 'Skills by section:'; container.append(heading);
+  const list = document.createElement('div'); list.className = 'resume-skill-sections';
+  for (const group of groups) {
+    const row = document.createElement('div'); row.className = 'resume-skill-group';
+    const title = document.createElement('b'); title.textContent = group.title; row.append(title);
+    const chips = document.createElement('div'); addChips(chips, group.skills); row.append(chips);
+    list.append(row);
+  }
+  container.append(list);
+}
+document.addEventListener('change', async e => {
   if (e.target.name !== 'resume_folder') return;
-  const kw = e.target.closest('.draft').querySelector('.kw');
-  if (kw) kw.innerHTML = '<i>Resume changed. If you have not edited the text, it is rewritten for this resume when you approve.</i>';
+  const card = e.target.closest('.draft');
+  const kw = card?.querySelector('.kw');
+  if (!kw) return;
+  const folder = e.target.value;
+  renderChangedResumeSkills(kw, [], [], 'Resume changed. Loading skills by section…');
+  try {
+    const response = await fetch('/api/resume-sections/' + card.id.slice(4) + '?folder=' + encodeURIComponent(folder));
+    const result = await response.json();
+    if (e.target.value !== folder) return;
+    renderChangedResumeSkills(kw, result.sections ?? [], result.skills ?? [], result.ok
+      ? 'Resume changed. If you have not edited the text, it is rewritten for this resume when you approve.'
+      : 'Resume changed. Section details are unavailable; matching is unchanged.');
+  } catch {
+    if (e.target.value === folder) renderChangedResumeSkills(kw, [], [], 'Resume changed. Section details are unavailable; matching is unchanged.');
+  }
+});
+const resumeOptions = new WeakMap();
+document.addEventListener('input', e => {
+  const input = e.target.closest('[data-resume-filter]');
+  if (!input) return;
+  const select = document.getElementById(input.dataset.resumeFilter);
+  if (!select) return;
+  let all = resumeOptions.get(select);
+  if (!all) {
+    all = [...select.options].map(o => ({ value: o.value, text: o.textContent, disabled: o.disabled }));
+    resumeOptions.set(select, all);
+  }
+  const q = input.value.trim().toLowerCase();
+  const matches = q ? all.filter(o => (o.text + ' ' + o.value).toLowerCase().includes(q)) : all;
+  const selected = all.find(o => o.value === select.value);
+  const visible = selected && !matches.some(o => o.value === selected.value) ? [selected, ...matches] : matches;
+  select.replaceChildren(...visible.map(o => new Option(o.text, o.value, false, false)));
+  for (const option of select.options) option.disabled = all.find(o => o.value === option.value)?.disabled ?? false;
+  if (selected) select.value = selected.value;
+  const count = input.parentElement.querySelector('[data-resume-count]');
+  if (count) count.textContent = q ? (matches.length ? matches.length + ' matching resume(s)' : 'No matching resumes') : all.length + ' resume(s) · search by name or folder';
 });
 // filter
 function applyFilter(){
@@ -294,8 +509,19 @@ function applyFilter(){
   for (const it of list.querySelectorAll('.item')) it.style.display = !q || it.dataset.s.includes(q) ? '' : 'none';
   for (const g of list.querySelectorAll('.group')) {
     let n = 0, el = g.nextElementSibling;
-    while (el && !el.classList.contains('group')) { if (el.style.display !== 'none' && !el.classList.contains('gone')) n++; el = el.nextElementSibling }
-    g.querySelector('b').textContent = n; g.style.display = n || !q ? '' : 'none';
+    let overflow = null;
+    while (el && !el.classList.contains('group')) {
+      if (el.classList.contains('item') && el.style.display !== 'none' && !el.classList.contains('gone')) n++;
+      if (el.classList.contains('list-overflow')) overflow = el;
+      el = el.nextElementSibling;
+    }
+    const total = n + (q ? 0 : Number(g.dataset.hidden || 0));
+    g.querySelector('b').textContent = total;
+    g.style.display = (g.classList.contains('fix') && !total) || (q && !n) ? 'none' : '';
+    if (overflow) {
+      overflow.style.display = !q && total > 250 ? '' : 'none';
+      overflow.textContent = 'Showing the newest 250 of ' + total + '. Use the search box at the top to find older ones.';
+    }
   }
 }
 filter.addEventListener('input', applyFilter);
@@ -327,51 +553,64 @@ document.addEventListener('keydown', e => {
 const want = new URLSearchParams(location.search).get('open');
 const start = want && list.querySelector('.item[data-id="' + want + '"]');
 if (start) openItem(start);
-// Live Priority: new drafts drop in at the top every few seconds; after the priority window they slide down to Standard.
-const PRIO_MS = Number(list.dataset.prioMs || 600000);
-const hotHead = list.querySelector('.group.hot'), stdHead = [...list.querySelectorAll('.group')].pop();
-let maxId = Math.max(0, ...[...list.querySelectorAll('.item')].map(i => Number(i.dataset.id)));
-// Groups only render the newest few hundred, so keep the server's hidden remainder in the count.
-const shown = (g) => { let n = 0, el = g.nextElementSibling; while (el && !el.classList.contains('group')) { if (el.classList.contains('item') && !el.classList.contains('gone')) n++; el = el.nextElementSibling } return n };
-for (const g of list.querySelectorAll('.group')) g.dataset.hidden = Number(g.querySelector('b').textContent) - shown(g);
-function recount(){ for (const g of list.querySelectorAll('.group')) g.querySelector('b').textContent = shown(g) + Number(g.dataset.hidden || 0) }
-function demote(){
-  if (!hotHead || !stdHead) return; let moved = false;
-  for (const it of [...list.querySelectorAll('.item.hot')]) if (Date.now() - Number(it.dataset.posted) >= PRIO_MS) {
-    it.classList.remove('hot'); it.classList.add('std'); stdHead.after(it); moved = true }
-  if (moved) { sortGroup(stdHead); recount() }
-}
-function sortGroup(head){
-  if (!head) return;
-  const items = []; let el = head.nextElementSibling;
-  while (el && !el.classList.contains('group')) { if (el.classList.contains('item')) items.push(el); el = el.nextElementSibling }
-  items.sort((a,b) => {
-    const av = a.dataset.match === '' ? -1 : Number(a.dataset.match);
-    const bv = b.dataset.match === '' ? -1 : Number(b.dataset.match);
-    return bv - av || Number(b.dataset.id) - Number(a.dataset.id);
-  });
-  const fragment = document.createDocumentFragment();
-  for (const item of items) fragment.append(item);
-  list.insertBefore(fragment, el);
-}
-async function pullFresh(){
-  if (!hotHead || document.hidden) return;
+// Reconcile the visible groups with the database without replacing the open editor.
+let syncingReview = false;
+async function syncReview(){
+  if (syncingReview || document.hidden) return;
+  syncingReview = true;
   try {
-    const r = await (await fetch('/api/fresh?source=' + (list.dataset.manual === '1' ? 'manual' : 'nvoids') + '&after=' + maxId)).json();
-    if (!r.ok || !r.items.length) return;
-    const tmp = document.createElement('div');
-    for (const x of r.items) {            // oldest first, so the newest ends up on top
-      maxId = Math.max(maxId, x.id);
-      if (list.querySelector('.item[data-id="' + x.id + '"]')) continue;
-      tmp.innerHTML = x.html; const el = tmp.firstElementChild;
-      el.classList.add('pop');
-      if (x.kind === 'hot') hotHead.after(el); else stdHead.after(el);
+    const known = Object.fromEntries([...list.querySelectorAll('.item:not(.gone)')].map(it => [it.dataset.id, it.dataset.version]));
+    const result = await post('/api/review-sync', {manual: list.dataset.manual === '1', known});
+    if (!result.ok) return;
+    const changed = new Map();
+    const parser = document.createElement('div');
+    for (const item of result.items) {
+      parser.innerHTML = item.html;
+      changed.set(String(item.id), parser.firstElementChild);
     }
-    sortGroup(hotHead); sortGroup(stdHead);
-    applyFilter(); recount();
+    const visible = new Set();
+    let reloadCurrent = false;
+    for (const [kind, group] of Object.entries(result.groups)) {
+      const head = kind === 'std' ? [...list.querySelectorAll('.group')].pop() : list.querySelector('.group.' + (kind === 'hot' ? 'hot' : 'fix'));
+      if (!head) continue;
+      const fragment = document.createDocumentFragment();
+      for (const id of group.ids) {
+        const key = String(id);
+        const old = list.querySelector('.item[data-id="' + key + '"]');
+        const fresh = changed.get(key);
+        const row = fresh || old;
+        if (!row) continue;
+        if (fresh && old) {
+          if (current === old) {
+            row.classList.add('active');
+            current = row;
+            reloadCurrent = old.dataset.status !== row.dataset.status || pane.textContent.trim() === 'Loading…';
+          }
+          old.remove();
+        } else if (fresh) row.classList.add('pop');
+        fragment.append(row);
+        visible.add(key);
+      }
+      head.after(fragment);
+      head.dataset.hidden = Math.max(0, group.total - group.ids.length);
+    }
+    for (const row of [...list.querySelectorAll('.item')]) if (!visible.has(row.dataset.id)) {
+      if (row === current) {
+        current = null;
+        pane.classList.add('idle');
+        pane.innerHTML = '<div class="empty">This draft has moved out of this list.</div>';
+        history.replaceState(null, '', location.pathname);
+      }
+      row.remove();
+    }
+    applyFilter();
+    if (reloadCurrent && current) openItem(current);
   } catch {}
+  finally { syncingReview = false }
 }
-setInterval(pullFresh, 8000); setInterval(demote, 15000); demote();
+setInterval(syncReview, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncReview(); });
+syncReview();
 `;
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
@@ -392,8 +631,19 @@ export function jobTitle(job) {
 
 function jobLine(job) {
   const loc = [job.location_jd, job.location_listed].filter(Boolean);
-  return `#${job.id} · ${job.source === 'manual' ? 'pasted by you' : `posted ${esc(job.posted_raw)}`} · ${esc(loc[0] ?? 'location unknown')}${loc[1] && loc[1] !== loc[0] ? ` (listed: ${esc(loc[1])})` : ''}
+  const postedAge = job.source === 'manual' ? '' : postedAgo(job);
+  return `#${job.id} · ${job.source === 'manual' ? 'pasted by you' : `posted ${postedAge ? `${postedAge} · ` : ''}${esc(job.posted_raw)}`} · ${esc(loc[0] ?? 'location unknown')}${loc[1] && loc[1] !== loc[0] ? ` (listed: ${esc(loc[1])})` : ''}
  · ${esc(job.recruiter_name)}${job.company ? `, ${esc(job.company)}` : ''}`;
+}
+
+function postedAgo(job) {
+  const t = job.posted_utc ? Date.parse(job.posted_utc) : NaN;
+  if (!Number.isFinite(t)) return '';
+  const mins = Math.floor((Date.now() - t) / 60_000);
+  if (mins < 0) return 'just now';
+  if (mins < 60) return `${Math.max(1, mins)}m ago`;
+  if (mins < 1440) return `${Math.floor(mins / 60)}h ago`;
+  return `${Math.floor(mins / 1440)}d ago`;
 }
 
 function age(row) {
@@ -404,22 +654,52 @@ function age(row) {
 }
 
 const byMatch = (a, b) => (b.best_match_score ?? b.match_score ?? -1) - (a.best_match_score ?? a.match_score ?? -1) || b.job_id - a.job_id;
+const byNewestPosting = (a, b) => (Date.parse(b.posted_utc ?? '') || 0) - (Date.parse(a.posted_utc ?? '') || 0) || b.job_id - a.job_id;
 const reviewKinds = (rows) => ({
   prio: rows.filter(r => r.status === 'draft' && r.source !== 'manual' && isPriority(r)).sort(byMatch),
   fix: rows.filter(r => r.status === 'held' || r.status === 'failed').sort(byMatch),
-  std: rows.filter(r => r.status === 'draft' && !(r.source !== 'manual' && isPriority(r))).sort(byMatch),
+  std: rows.filter(r => r.status === 'draft' && !(r.source !== 'manual' && isPriority(r))).sort(byNewestPosting),
 });
 
-function reviewRows(manual) {
-  const rows = db.prepare(`SELECT a.id, a.job_id, a.status, a.resume_folder, a.match_score, a.ranking_json, a.to_email, a.created_at, a.hold_kind,
-                            j.title, j.company, j.recruiter_name, j.posted_utc, j.source
+const reviewVerdicts = new Map();
+function openReviewRows(manual) {
+  const blacklist = manual ? [] : blacklistTerms();
+  const blacklistKey = blacklist.join('\u0000');
+  const rows = db.prepare(`SELECT a.id, a.job_id, a.status, a.resume_folder, a.match_score, a.to_email, a.created_at, a.updated_at, a.hold_kind,
+                            j.title, j.company, j.recruiter_name, j.posted_utc, j.source, j.jd_text, j.jd_hash, j.updated_at AS job_updated_at, j.recruiter_email
                      FROM applications a JOIN jobs j ON j.id = a.job_id
                      WHERE a.status IN ('draft','held','failed') AND ${manual ? IS_MANUAL : NOT_MANUAL}
-                     ORDER BY a.job_id DESC`).all();
+                     ORDER BY a.job_id DESC`).all()
+    // Re-screen the existing backlog with the current relevance rules too. Keep held/failed
+    // items visible because they may already have been approved and need a send decision.
+    .filter(row => {
+      if (manual || row.status !== 'draft') return true;
+      const key = `${row.job_updated_at}|${row.jd_hash}|${row.title}|${row.recruiter_email}|${row.company}|${blacklistKey}`;
+      const cached = reviewVerdicts.get(row.job_id);
+      if (cached?.key === key) return cached.keep;
+      const keep = classify(row, blacklist).keep;
+      reviewVerdicts.set(row.job_id, { key, keep });
+      return keep;
+    });
+  return rows;
+}
+
+const reviewScores = new Map();
+function reviewRows(manual) {
+  const rows = openReviewRows(manual);
+  const missing = rows.filter(row => reviewScores.get(row.id)?.updated_at !== row.updated_at);
+  for (let start = 0; start < missing.length; start += 250) {
+    const ids = missing.slice(start, start + 250).map(row => row.id);
+    const details = db.prepare(`SELECT id, updated_at, ranking_json FROM applications WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+    for (const detail of details) {
+      const ranking = JSON.parse(detail.ranking_json || '[]');
+      const best = ranking.reduce((current, candidate) =>
+        Number.isFinite(candidate.score) && (!current || candidate.score > current.score) ? candidate : current, null);
+      reviewScores.set(detail.id, { updated_at: detail.updated_at, score: best?.score, folder: best?.folder });
+    }
+  }
   return rows.map(row => {
-    const ranking = JSON.parse(row.ranking_json || '[]');
-    const best = ranking.reduce((current, candidate) =>
-      Number.isFinite(candidate.score) && (!current || candidate.score > current.score) ? candidate : current, null);
+    const best = reviewScores.get(row.id);
     return {
       ...row,
       best_match_score: best?.score ?? row.match_score,
@@ -431,20 +711,21 @@ function reviewRows(manual) {
 // Every page and the 30s poller ask for these; cache briefly so the site stays snappy.
 let countsCache = null, countsAt = 0;
 export function counts() {
-  if (countsCache && Date.now() - countsAt < 2_000) return countsCache;
+  if (countsCache && Date.now() - countsAt < 500) return countsCache;
   countsCache = computeCounts(); countsAt = Date.now();
   return countsCache;
 }
 function computeCounts() {
   const q = queueStatus();
   const cutoff = new Date(Date.now() - config.priorityWindowMinutes * 60_000).toISOString();
-  const nv = db.prepare(`SELECT SUM(a.status = 'draft' AND j.posted_utc >= ?) prio, SUM(a.status = 'draft' AND NOT coalesce(j.posted_utc >= ?, 0)) std,
-                                SUM(a.status IN ('held','failed')) fix
-                         FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.status IN ('draft','held','failed') AND ${NOT_MANUAL}`).get(cutoff, cutoff);
-  const manual = n(`SELECT COUNT(*) n FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.status IN ('draft','held','failed') AND ${IS_MANUAL}`);
+  const nv = openReviewRows(false);
+  const manual = openReviewRows(true).length;
+  const prio = nv.filter(r => r.status === 'draft' && r.posted_utc >= cutoff).length;
+  const waiting = nv.filter(r => r.status === 'draft' && !(r.posted_utc >= cutoff)).length;
+  const fix = nv.filter(r => r.status === 'held' || r.status === 'failed').length;
   const wk = new Date(); wk.setHours(0, 0, 0, 0); wk.setDate(wk.getDate() - ((wk.getDay() + 6) % 7));
   return {
-    q, newPostings: nv.prio ?? 0, waiting: nv.std ?? 0, fix: nv.fix ?? 0, manual,
+    q, newPostings: prio, waiting, fix, manual,
     held: n(`SELECT COUNT(*) n FROM applications WHERE status = 'held'`),
     failed: n(`SELECT COUNT(*) n FROM applications WHERE status = 'failed'`),
     week: n(`SELECT COUNT(*) n FROM applications WHERE status = 'sent' AND sent_at >= ?`, ymd(wk)),
@@ -463,14 +744,14 @@ export function layout(active, body, { searchText = '', script = '', split = fal
   const watcherPaused = getState('watcher_paused', '0') === '1';
   const rm = rematchStatus();
   const badge ={ review: c.newPostings + c.waiting + c.fix, manual: c.manual };
-  const tabs = TABS.map(([href, key, label]) => `<a href="${href}" class="${active === key ? 'on' : ''}">${label}${badge[key] ? `<b>${badge[key]}</b>` : ''}</a>`).join('');
+  const tabs = TABS.map(([href, key, label]) => `<a href="${href}" class="${active === key ? 'on' : ''}">${label}${key === 'review' || key === 'manual' ? `<b data-live-${key}-badge${badge[key] ? '' : ' style="display:none"'}>${badge[key] || 0}</b>` : ''}</a>`).join('');
   const kpi = (label, inner, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><span>${label}</span>${inner}</a>`;
-  const num = (v) => `<b data-n="${v}">${v}</b>`;
+  const num = (v, live = '') => `<b data-n="${v}" ${live}>${v}</b>`;
   const kpis = [
-    kpi('Nvoids sends / cap', `${num(q.dailyCapSentToday)}<small>/</small><b>${q.cap}</b>`, '/sent'),
+    kpi('Nvoids sends / cap', `${num(q.dailyCapSentToday, 'data-live-sent') }<small>/</small><b>${q.cap}</b>`, '/sent'),
     kpi('This week · total', `${num(c.week)}<small>·</small>${num(c.total)}`, '/sent'),
-    kpi('New postings · waiting', `${num(c.newPostings)}<small>·</small>${num(c.waiting)}`, '/review', c.newPostings ? 'hot' : ''),
-    kpi('Queued · held · failed', `${num(q.queued)}<small>·</small>${num(c.held)}<small>·</small>${num(c.failed)}`, '/', c.failed ? 'bad' : ''),
+    kpi('New postings · waiting', `${num(c.newPostings, 'data-live-new')}<small>·</small>${num(c.waiting, 'data-live-wait')}`, '/review', c.newPostings ? 'hot' : ''),
+    kpi('Queued · held · failed', `${num(q.queued, 'data-live-queue')}<small>·</small>${num(c.held, 'data-live-held')}<small>·</small>${num(c.failed, 'data-live-failed')}`, '/', c.failed ? 'bad' : ''),
     kpi(q.paused ? 'Sending paused' : q.dryRun ? 'Dry run — next' : 'Next send in', `<b data-countdown data-idle="${q.queued ? (q.paused ? 'paused' : 'cap reached') : 'queue empty'}">—</b>`, '/', q.paused ? 'bad' : ''),
   ].join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -507,8 +788,26 @@ export function freshItems(manual, after) {
   return rows.map(r => { const kind = !manual && isPriority(r) ? 'hot' : 'std'; return { id: r.id, kind, html: itemHtml(r, kind) } });
 }
 
+const rowVersion = (r) => [r.updated_at, r.status, r.resume_folder, r.match_score, r.hold_kind].join('|');
+
+// The browser sends the versions it has; return only changed cards plus the full visible order.
+// This catches draft → held/failed and removals as well as newly scraped posts.
+export function reviewSnapshot(manual, known = {}) {
+  const kinds = reviewKinds(reviewRows(manual));
+  const groups = Object.fromEntries([['hot', kinds.prio], ['fix', kinds.fix], ['std', kinds.std]]
+    .map(([kind, rows]) => [kind, { total: rows.length, ids: rows.slice(0, LIST_LIMIT).map(r => r.id) }]));
+  const items = [];
+  for (const [kind, rows] of [['hot', kinds.prio], ['fix', kinds.fix], ['std', kinds.std]]) {
+    for (const r of rows.slice(0, LIST_LIMIT)) {
+      if (known[r.id] !== rowVersion(r)) items.push({ id: r.id, html: itemHtml(r, kind) });
+    }
+  }
+  return { groups, items };
+}
+
 function itemHtml(r, kind) {
   const who = r.company || r.recruiter_name || r.to_email;
+  const title = String(r.title ?? '').trim() || `Posting #${r.job_id}`;
   const s = `${r.title} ${r.company ?? ''} ${r.recruiter_name ?? ''} ${r.to_email} folder ${r.resume_folder} #${r.job_id}`.toLowerCase();
   const tag = r.status === 'held' ? 'held' : r.status === 'failed' ? 'failed' : '';
   const posted = r.posted_utc ? Date.parse(r.posted_utc) || 0 : 0;
@@ -516,9 +815,9 @@ function itemHtml(r, kind) {
   const resumeInfo = r.best_resume_folder && r.best_resume_folder !== r.resume_folder
     ? `best f${r.best_resume_folder} · selected f${r.resume_folder} (${r.match_score ?? '?'}%)`
     : `f${r.resume_folder}`;
-  return `<div class="item ${kind}" data-id="${r.id}" data-job="${r.job_id}" data-posted="${posted}" data-match="${match ?? ''}" data-s="${esc(s)}" tabindex="0">
+  return `<div class="item ${kind}" data-id="${r.id}" data-job="${r.job_id}" data-posted="${posted}" data-match="${match ?? ''}" data-status="${r.status}" data-version="${esc(rowVersion(r))}" data-s="${esc(s)}" tabindex="0">
 <input type="checkbox" aria-label="Select">
-<div style="min-width:0"><div class="it-title">${esc(r.title)}</div><div class="it-sub">${tag ? `<span class="${tag === 'failed' ? 'bad' : 'warn'}">${tag}</span> · ` : ''}${esc(who)} · ${age(r)}</div></div>
+<div style="min-width:0"><div class="it-title" title="${esc(title)}">${esc(title)}</div><div class="it-sub">${tag ? `<span class="${tag === 'failed' ? 'bad' : 'warn'}">${tag}</span> · ` : ''}${esc(who)} · ${age(r)}</div></div>
 <div class="it-score">${match ?? '?'}%<small>${esc(resumeInfo)}</small></div></div>`;
 }
 
@@ -526,8 +825,8 @@ const LIST_LIMIT = 250;   // drafts rendered per group; 1000+ made the page heav
 export function reviewPage(manual) {
   const rows = reviewRows(manual);
   const k = reviewKinds(rows);
-  const group = (cls, label, list, kind) => list.length || kind === 'std' || (kind === 'hot' && !manual)
-    ? `<div class="group ${cls}">${label}<b>${list.length}</b></div>${list.slice(0, LIST_LIMIT).map(r => itemHtml(r, kind)).join('')}${list.length > LIST_LIMIT ? `<div class="meta" style="padding:10px 14px">Showing the newest ${LIST_LIMIT} of ${list.length}. Use the search box at the top to find older ones.</div>` : ''}` : '';
+  const group = (cls, label, list, kind) => kind === 'hot' && manual ? ''
+    : `<div class="group ${cls}" data-hidden="${Math.max(0, list.length - LIST_LIMIT)}"${kind === 'fix' && !list.length ? ' style="display:none"' : ''}>${label}<b>${list.length}</b></div>${list.slice(0, LIST_LIMIT).map(r => itemHtml(r, kind)).join('')}<div class="meta list-overflow" style="padding:10px 14px;${list.length > LIST_LIMIT ? '' : 'display:none'}">Showing the newest ${LIST_LIMIT} of ${list.length}. Use the search box at the top to find older ones.</div>`;
   const rm = rematchStatus();
   const total = rows.length;
   const listbar = `<aside class="listbar">
@@ -547,7 +846,7 @@ export function reviewPage(manual) {
  </div>
 </aside>`;
   const emptyPane = manual ? addJdForm() : `<div class="empty"><h3>Pick a post on the left</h3>
-<p>Priority postings are kept in their own group and sorted by best resume match, then newest. Standard postings follow, also sorted by match; needs-fixing items stay separate.</p>
+<p>Priority postings are kept in their own group and sorted by best resume match, then newest. Standard postings follow from newest to oldest by posting time; needs-fixing items stay separate.</p>
 <p><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>a</kbd> approve · <kbd>s</kbd> skip · <kbd>r</kbd> re-match · <kbd>x</kbd> select · <kbd>/</kbd> filter</p></div>`;
   return listbar + `<section class="pane${manual ? '' : ' idle'}" id="pane">${emptyPane}</section>`;
 }
@@ -590,11 +889,29 @@ function formulaLine(r) {
   return `<span title="final = (d/100) × Base × DmgType × Crit × Res × Def — settings in resume-lanes.json">Formula: ${esc(bits.join(' × '))} = <b>${r.score}</b></span><br>`;
 }
 
+function sectionSkillsHtml(groups, fallback = []) {
+  if (!groups.length) return `In this resume: ${fallback.map(k => `<span class="m">${esc(k)}</span>`).join(' ') || '—'}`;
+  return `Skills by section:<div class="resume-skill-sections">${groups.map(group =>
+    `<div class="resume-skill-group"><b>${esc(group.title)}</b><div>${group.skills.map(k => `<span class="m">${esc(k)}</span>`).join(' ')}</div></div>`
+  ).join('')}</div>`;
+}
+
+function ccPicker({ id = '', name = '', value = '', disabled = false, appId = null } = {}) {
+  const selected = new Set(String(value).split(/[;,\n]/).map(s => s.trim().toLowerCase()).filter(Boolean));
+  const options = getCcContacts().map(address => `<div class="cc-option"><label><input type="checkbox" data-cc-choice value="${esc(address)}"${selected.has(address.toLowerCase()) ? ' checked' : ''}${disabled ? ' disabled' : ''}><span>${esc(address)}</span></label><button type="button" class="small" data-cc-remove data-address="${esc(address)}" title="Remove saved address"${disabled ? ' disabled' : ''}>×</button></div>`).join('');
+  return `<div class="cc-picker" data-cc-picker data-cc-disabled="${disabled ? 1 : 0}"${appId ? ` data-cc-app="${Number(appId)}"` : ''}>
+   <input${id ? ` id="${esc(id)}"` : ''}${name ? ` name="${esc(name)}"` : ''} data-cc-value value="${esc(value)}" placeholder="name@example.com, another@example.com"${disabled ? ' disabled' : ''}>
+   <details><summary>Choose saved CC addresses</summary><div class="cc-options" data-cc-options>${options || '<span class="meta">No saved addresses yet.</span>'}</div>
+   <div class="cc-add"><input type="email" data-cc-add placeholder="Add email to saved list" aria-label="Email address to save"${disabled ? ' disabled' : ''}><button type="button" class="small" data-cc-save${disabled ? ' disabled' : ''}>Add &amp; select</button></div>
+   <span class="meta" data-cc-message>${appId ? 'Choosing an address saves it for this draft. ' : 'Choose addresses, then click Save changes below. '}Only addresses in the CC field go on this email.</span></details></div>`;
+}
+
 // The draft shown in the work area (fetched by the list via /api/card/:id).
-export function draftView(app, job) {
+export async function draftView(app, job) {
   const priority = app.status === 'draft' && job.source !== 'manual' && isPriority({ posted_utc: job.posted_utc });
   const ranked = JSON.parse(app.ranking_json || '[]');
   const chosen = ranked.find(r => r.folder === app.resume_folder) ?? ranked[0] ?? { matched: [], missing: [] };
+  const sections = await resumeSkillSections(chosen.path, chosen.matched ?? []);
   const lock = lockFor(app.to_email);
   const held = app.status === 'held';
   const opts = ranked.map(r => `<option value="${esc(r.folder)}" ${r.folder === app.resume_folder ? 'selected' : ''} ${lock && r.folder !== lock.resume_folder ? 'disabled' : ''}>${esc(r.name ?? resumeLabel(r.folder))} — ${r.score}% match${r === ranked[0] ? ' (best)' : ''}${lock && r.folder === lock.resume_folder ? ' (LOCKED)' : ''}</option>`).join('');
@@ -603,6 +920,7 @@ export function draftView(app, job) {
     lock_edited: [['use_lock', 'Switch to locked resume']], lock_missing: [['retry', 'Retry']], job_details: [['to_draft', 'Edit the email']],
     lock_low_fit: [['retry', 'Retry']], repost: [['send_anyway', 'Not a repost — send anyway']], weekly_cap: [['next_week', 'Send next week']],
     dry_run: [['retry', 'Queue again']], blacklist: [], same_jd_edited: [['to_draft', 'Back to draft (switch the resume)']],
+    delivery_unknown: [['retry', 'I checked Gmail Sent — retry']],
   }[app.hold_kind] ?? [['retry', 'Retry']];
   const dis = held ? 'disabled' : '';
   return `<div class="draft" id="app-${app.id}">
@@ -615,11 +933,14 @@ export function draftView(app, job) {
 </div>
 <div class="draft-body">
  <div class="cols">
-  <div><label>Resume to attach</label><select name="resume_folder" ${dis}>${opts}</select>
-   <div class="kw">${chosen.why ? `<i>Why: ${esc(chosen.why)}</i><br>` : ''}${formulaLine(chosen)}In this resume: ${(chosen.matched ?? []).map(k => `<span class="m">${esc(k)}</span>`).join('') || '—'}${chosen.related?.length ? `<br>Partial credit: ${chosen.related.map(esc).join(', ')}` : ''}<br>
+  <div><label>Resume to attach</label><div class="resume-picker">
+   <input class="resume-search" type="search" data-resume-filter="resume-select-${app.id}" placeholder="Search resume name or folder…" aria-label="Search resumes" autocomplete="off" ${dis}>
+   <div class="meta resume-search-count" data-resume-count>${ranked.length} resume(s) · search by name or folder</div>
+   <select id="resume-select-${app.id}" name="resume_folder" ${dis}>${opts}</select></div>
+   <div class="kw">${chosen.why ? `<i>Why: ${esc(chosen.why)}</i><br>` : ''}${formulaLine(chosen)}${sectionSkillsHtml(sections, chosen.matched ?? [])}${chosen.related?.length ? `<br>Partial credit: ${chosen.related.map(esc).join(', ')}` : ''}<br>
    Not found: ${(chosen.missing ?? []).map(k => `<span>${esc(k)}</span>`).join('') || '—'}</div></div>
   <div><label>To</label><input name="to_email" value="${esc(app.to_email)}" ${dis}>
-   <label>CC</label><input name="cc_emails" value="${esc(app.cc_emails ?? ccFor(app.to_email).join(', '))}" placeholder="name@example.com, another@example.com" ${dis}>
+   <label>CC</label>${ccPicker({ name: 'cc_emails', value: app.cc_emails ?? ccFor(app.to_email).join(', '), disabled: held, appId: app.id })}
    <label>Subject</label><input name="subject" value="${esc(app.subject)}" ${dis}></div>
  </div>
  <label>Email body${app.body !== app.auto_body ? ' (edited by you)' : ''}</label><textarea name="body" ${dis}>${esc(app.body)}</textarea>
@@ -630,7 +951,7 @@ export function draftView(app, job) {
     ? holdButtons.map(([d, label], i) => `<button class="${i === 0 ? 'primary' : ''}" onclick="holdAction(${app.id},'${d}',this)">${esc(label)}</button>`).join('')
     : `<button class="primary" data-act="approve" onclick="approveCard(${app.id},this)">Approve → queue <kbd>a</kbd></button>
        <button data-act="rematch" onclick="cardAction('/api/rematch/${app.id}',${app.id},this,'')">Re-match <kbd>r</kbd></button>`}
- <button data-act="skip" onclick="cardAction('/api/skip/${app.id}',${app.id},this,'Skipped','Skip this job?')">Skip <kbd>s</kbd></button>
+ <button data-act="skip" onclick="cardAction('/api/skip/${app.id}',${app.id},this,'Skipped','Skip this job?','skipped')">Skip <kbd>s</kbd></button>
  <span class="msg"></span>
 </div></div>`;
 }
@@ -664,7 +985,7 @@ export function overviewPage() {
   const editor = nextApp ? `<div id="q-editor">
    <div class="meta" id="q-title">${esc(jobs.get(nextApp.job_id)?.title ?? '')} · ${esc(resumeLabel(nextApp.resume_folder))}</div>
    <label>To</label><input id="q-to" value="${esc(nextApp.to_email)}">
-   <label>CC</label><input id="q-cc" value="${esc(nextApp.cc_emails ?? ccFor(nextApp.to_email).join(', '))}" placeholder="name@example.com, another@example.com">
+   <label>CC</label>${ccPicker({ id: 'q-cc', value: nextApp.cc_emails ?? ccFor(nextApp.to_email).join(', ') })}
    <label>Subject</label><input id="q-subject" value="${esc(nextApp.subject)}">
    <label>Body</label><textarea id="q-body" style="min-height:170px">${esc(nextApp.body)}</textarea>
    <div style="display:flex;gap:8px;margin-top:10px;align-items:center"><button class="primary" onclick="saveQueued(this)">Save changes</button>
@@ -702,6 +1023,7 @@ async function loadQueued(id){
   const r = await (await fetch('/api/queued/' + id)).json(); if (!r.ok) { alert(r.error); return }
   QID = id; document.getElementById('q-title').textContent = r.title + ' · ' + r.resume_folder;
   document.getElementById('q-to').value = r.to_email; document.getElementById('q-cc').value = r.cc_emails; document.getElementById('q-subject').value = r.subject; document.getElementById('q-body').value = r.body;
+  syncCcChecks(document.getElementById('q-cc').closest('[data-cc-picker]'));
   document.getElementById('q-msg').textContent = '';
 }
 async function saveQueued(b){
@@ -718,7 +1040,7 @@ async function saveQueued(b){
 
 export function sentPage() {
   const rows = db.prepare(`SELECT a.*, j.title, j.url, j.recruiter_name, j.company, j.source FROM applications a JOIN jobs j ON j.id = a.job_id
-                           WHERE a.status IN ('sent','failed','skipped','sending','expired') ORDER BY COALESCE(a.sent_at, a.updated_at) DESC LIMIT 2000`).all();
+                           WHERE a.status IN ('sent','failed','skipped','sending','expired','duplicate') ORDER BY COALESCE(a.sent_at, a.updated_at) DESC LIMIT 2000`).all();
   return `<div class="panel fill"><h3>Sent history (${rows.length})</h3>
 <div style="display:flex;gap:10px;margin-bottom:10px;align-items:center"><input id="sf" type="search" placeholder="Filter…" style="max-width:320px" oninput="for(const tr of document.querySelectorAll('#st tbody tr'))tr.style.display=tr.textContent.toLowerCase().includes(this.value.toLowerCase())?'':'none'">
  <a href="/export/applications.csv">Download CSV</a><a href="/history">Sent_History.md</a></div>
@@ -909,7 +1231,7 @@ export function healthPage() {
  ${check(c.q.dryRun ? null : true, 'Dry run', c.q.dryRun ? 'ON — nothing is really sent (DRY_RUN=true)' : 'off — emails really go out')}
  ${check(stuck ? false : true, 'Stuck sends', stuck ? `${stuck} email(s) stuck in “sending”` : 'none')}
  ${check(true, 'Daily cap', `nvoids today ${c.q.dailyCapSentToday}/${c.q.cap} · total sent ${c.q.sentToday} · ramp ${ramp}`)}
- <div class="check"><i class="${getCcEmails().length ? 'ok' : 'warn'}">${getCcEmails().length ? '✓' : '⚠'}</i><div><b>CC recipients</b><span class="meta">Enter email addresses separated by commas. This saved dashboard list overrides CC_EMAILS in .env.</span><div style="display:flex;gap:6px;margin-top:6px"><input id="cc-emails" type="text" value="${esc(getCcEmails().join(', '))}" placeholder="name@example.com, another@example.com" style="flex:1;min-width:180px"><button class="small" onclick="saveCc(this)">Save CC</button></div><span id="cc-msg" class="meta"></span></div></div>
+ <div class="check"><i class="${getCcEmails().length ? 'ok' : 'warn'}">${getCcEmails().length ? '✓' : '⚠'}</i><div><b>Default CC recipients</b><span class="meta">Automatically added to drafts unless you change that draft's CC. This dashboard setting overrides CC_EMAILS in .env. Saved addresses in each CC dropdown are optional suggestions.</span><div style="display:flex;gap:6px;margin-top:6px"><input id="cc-emails" type="text" value="${esc(getCcEmails().join(', '))}" placeholder="name@example.com, another@example.com" style="flex:1;min-width:180px"><button class="small" onclick="saveCc(this)">Save default CC</button></div><span id="cc-msg" class="meta"></span></div></div>
 </div>
 <div class="panel"><h3>Watcher &amp; data</h3>
  ${check(watcherPaused ? null : pollAgeMin !== null && pollAgeMin < 10 && getState('last_poll_ok', '1') === '1', 'nvoids watcher', watcherPaused ? 'paused' : lastPoll ? `last check ${esc(lastPoll)} (${pollAgeMin} min ago)${getState('last_poll_ok', '1') === '1' ? '' : ' — FAILED'}` : 'never checked')}
@@ -927,7 +1249,7 @@ export function healthPage() {
   m.textContent = j.ok ? j.found + ' missed posting(s), ' + j.drafted + ' new draft(s)' : j.error; m.className = j.ok ? 'ok' : 'bad' }
 async function saveCc(b){ const input = document.getElementById('cc-emails'), msg = document.getElementById('cc-msg'); b.disabled = true;
   const j = await post('/api/cc', { emails: input.value }); b.disabled = false;
-  if (j.ok) { input.value = j.emails.join(', '); msg.textContent = 'Saved. Applies immediately to queued and future recruiter emails.'; msg.className = 'meta ok' }
+  if (j.ok) { input.value = j.emails.join(', '); msg.textContent = 'Saved as the default. Queued emails keep their selected CC addresses.'; msg.className = 'meta ok' }
   else { msg.textContent = j.error || 'Could not save CC recipients.'; msg.className = 'meta bad' }
 }
 async function verify(b){ b.disabled = true; const j = await post('/api/verify-email'); b.disabled = false; const m = document.getElementById('vmsg'); m.textContent = j.ok ? 'login OK' : j.error; m.className = j.ok ? 'ok' : 'bad' }</script>`;
