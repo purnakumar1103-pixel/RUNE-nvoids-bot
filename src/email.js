@@ -6,6 +6,7 @@ import nodemailer from 'nodemailer';
 import { config, emailConfigured, ROOT } from './config.js';
 import { now, getState, setState, logEvent } from './db.js';
 import { familyForTitle } from './resumes.js';
+import { hasAmbiguousDelivery, isPreDeliveryTransportError, smtpErrorDetails } from './mail-delivery-policy.js';
 
 export const HISTORY_PATH = join(config.dataDir, 'Sent_History.md');
 
@@ -368,6 +369,41 @@ export function setCcEmails(raw) {
   return { emails: unique };
 }
 
+// Saved suggestions for the per-application CC picker. These do not CC anyone by default.
+// Seed the picker from the existing global CC list until the first contact edit.
+export function getCcContacts() {
+  const saved = getState('cc_contacts');
+  if (saved === null) return getCcEmails();
+  try {
+    const contacts = JSON.parse(saved);
+    return Array.isArray(contacts) ? contacts.filter(c => typeof c === 'string') : [];
+  } catch { return []; }
+}
+
+export function addCcContact(raw) {
+  const addresses = normalizeCcEmails(String(raw ?? ''));
+  if (addresses.length !== 1) throw new Error('Enter one email address to save.');
+  const address = addresses[0];
+  const contacts = getCcContacts();
+  if (!contacts.some(c => c.toLowerCase() === address.toLowerCase())) {
+    if (contacts.length >= 100) throw new Error('You can save up to 100 CC addresses.');
+    contacts.push(address);
+    setState('cc_contacts', JSON.stringify(contacts));
+    logEvent('info', 'cc_contact_added', null, `Saved CC address ${address}`);
+  }
+  return { contacts: getCcContacts(), address };
+}
+
+export function removeCcContact(raw) {
+  const address = String(raw ?? '').trim().toLowerCase();
+  const contacts = getCcContacts();
+  const remaining = contacts.filter(c => c.toLowerCase() !== address);
+  if (remaining.length === contacts.length) throw new Error('Saved CC address not found.');
+  setState('cc_contacts', JSON.stringify(remaining));
+  logEvent('info', 'cc_contact_removed', null, `Removed saved CC address ${address}`);
+  return { contacts: remaining };
+}
+
 export function normalizeCcEmails(raw) {
   if (typeof raw !== 'string' || raw.length > 2000) throw new Error('Enter up to 25 email addresses, separated by commas.');
   const addresses = raw.split(/[;,\n]/).map(s => s.trim()).filter(Boolean);
@@ -384,11 +420,11 @@ export function ccFor(to) {
 
 // The single place an email leaves the machine. Returns the Gmail message id.
 // `cc` defaults to CC_EMAILS; the test email passes [] so it only goes to you.
-export async function deliver({ to, subject, body, resumePath, cc = ccFor(to) }) {
+export async function deliver({ to, subject, body, resumePath, cc = ccFor(to), jobId = null }) {
   if (!emailConfigured()) throw new Error('Gmail is not configured — set GMAIL_USER and GMAIL_APP_PASSWORD in .env');
   if (!existsSync(resumePath)) throw new Error(`Resume file is missing: ${resumePath}`);
   assertNoSourceMention(subject, body);
-  const info = await getTransport().sendMail({
+  const message = {
     from: config.senderName ? `"${config.senderName}" <${config.gmailUser}>` : config.gmailUser,
     to,
     ...(cc.length ? { cc } : {}),
@@ -396,8 +432,31 @@ export async function deliver({ to, subject, body, resumePath, cc = ccFor(to) })
     text: plainText(body),
     html: toHtml(body),
     attachments: [{ filename: basename(resumePath), path: resumePath }],
-  });
-  return info.messageId ?? null;
+  };
+
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const info = await getTransport().sendMail(message);
+      return info.messageId ?? null;
+    } catch (error) {
+      const safeToRetry = isPreDeliveryTransportError(error);
+      const details = smtpErrorDetails(error);
+      if (safeToRetry && attempt < maxAttempts) {
+        // SMTP transport creates a fresh connection for each message; rebuild it after a
+        // connection failure and retry only failures that happened before delivery began.
+        transporter = null;
+        const delayMs = attempt * 1500;
+        logEvent('warn', 'smtp_retry', jobId, `Gmail connection failed before delivery; retrying attempt ${attempt + 1}/${maxAttempts} in ${delayMs} ms`, details);
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+        continue;
+      }
+      error.deliveryState = safeToRetry ? 'not_sent' : hasAmbiguousDelivery(error) ? 'unknown' : 'rejected';
+      error.smtpDetails = details;
+      if (safeToRetry) error.message = `Email was not sent after ${maxAttempts} connection attempts: ${error.message}`;
+      throw error;
+    }
+  }
 }
 
 // A complete sample email with a real resume attached, sent only to your own Gmail address.
@@ -411,9 +470,10 @@ export async function sendTestToSelf(resumePath) {
 export function appendHistory(app, job) {
   const header = existsSync(HISTORY_PATH) ? '' : '# Sent History\n\nEvery email RUNE actually sent, oldest first.\n\n---\n\n';
   const jd = (job.jd_text ?? '').replace(/```/g, "'''");
+  const cc = app.cc_emails === null || app.cc_emails === undefined ? ccFor(app.to_email) : app.cc_emails.split(',').filter(Boolean);
   const entry = `${header}## ${app.sent_at ?? now()} — ${job.title}
 
-- **To:** ${app.to_email}${job.recruiter_name ? ` (${job.recruiter_name}${job.company ? `, ${job.company}` : ''})` : ''}${ccFor(app.to_email).length ? `\n- **CC:** ${ccFor(app.to_email).join(', ')}` : ''}
+- **To:** ${app.to_email}${job.recruiter_name ? ` (${job.recruiter_name}${job.company ? `, ${job.company}` : ''})` : ''}${cc.length ? `\n- **CC:** ${cc.join(', ')}` : ''}
 - **Resume folder:** ${app.resume_folder} (${app.match_score ?? '?'}% match) — \`${app.resume_path}\`
 - **Location:** ${app.location || job.location_listed || 'unknown'}
 - **Approved:** ${app.approved_at ?? ''} · **Sent:** ${app.sent_at ?? ''}

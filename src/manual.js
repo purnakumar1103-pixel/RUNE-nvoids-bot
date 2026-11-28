@@ -41,14 +41,23 @@ export async function addManualJob(fields) {
   if (jd.length < 80) throw new Error('Paste the full job description (it looks too short).');
 
   const hash = jdHash(jd);
-  const same = db.prepare(`SELECT id, title FROM jobs WHERE jd_hash = ?`).get(hash);
+  // A scraped posting is not an application. Only treat an nvoids row as a duplicate when
+  // an application was actually sent or is already queued/in flight. Keep manual JDs in
+  // this check so pasting the same item twice still gets caught.
+  const same = db.prepare(`SELECT j.id, j.title FROM jobs j
+                           WHERE j.jd_hash = ? AND (j.source = 'manual' OR EXISTS (
+                             SELECT 1 FROM applications a WHERE a.job_id = j.id AND a.status IN ('sent','queued','sending')
+                           ))`).get(hash);
   if (same) throw new Error(`You already have this JD: #${same.id} “${same.title}”. Nothing was added.`);
 
   const to = String(fields.to_email ?? '').trim().toLowerCase() || findRecruiterEmail(jd);
   if (!parseVendor(to)) throw new Error(to ? `“${to}” is not a valid email address.` : 'No recruiter email found in the JD. Type it in the “Recruiter email” box.');
 
   // Same recruiter, near-identical JD already on file → probably the same requirement.
-  const prior = db.prepare(`SELECT id, title, jd_text FROM jobs WHERE lower(recruiter_email) = ? ORDER BY id DESC LIMIT 50`).all(to);
+  const prior = db.prepare(`SELECT j.id, j.title, j.jd_text FROM jobs j
+                            WHERE lower(j.recruiter_email) = ? AND (j.source = 'manual' OR EXISTS (
+                              SELECT 1 FROM applications a WHERE a.job_id = j.id AND a.status IN ('sent','queued','sending')
+                            )) ORDER BY j.id DESC LIMIT 50`).all(to);
   const twin = prior.find(p => similarity(p.jd_text, jd) >= config.repostSimilarity);
   if (twin) throw new Error(`${to} already has a near-identical JD on file: #${twin.id} “${twin.title}”. Nothing was added.`);
 

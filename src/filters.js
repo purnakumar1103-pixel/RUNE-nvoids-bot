@@ -1,16 +1,14 @@
-// Which postings get a draft. Three tiers, checked in this order:
+// Which nvoids postings get a draft. Three tiers, checked in this order:
 //   1. SKIP   (EXCLUDE_TITLE, EXCLUDE)  — never drafted; the reason is logged under "All scraped".
-//   2. KEEP   AI/ML roles (AI_TITLE in the title / first 400 chars, or 4+ AI terms), plus Java and Cloud/DevOps titles.
+//   2. KEEP   Java / Spring roles with clear stack evidence.
 //   3. FLAG   (FLAGS) — still drafted, but the draft shows a warning so you read it before approving.
-// Patterns ported from the Python nvoids-resume-mailer, which tuned them on ~6,000 real nvoids postings.
-// Every entry is a case-insensitive regex; add or delete lines to widen or narrow what you get.
+// Every entry is a case-insensitive regex.
 
 // ── 1a. Skip if the TITLE matches ────────────────────────────────────────────
 import { cleanJd } from './matcher.js';
 import { db } from './db.js';
 
 const EXCLUDE_TITLE = [
-  /hot[\s\-_.]*list/i,                                         // consultant hotlists
   /^\W*(?:updated\s+)?(?:resume|profile|cv)s?\s+(?:of|for)\b/i, // "Resume of …" = a consultant being marketed
   /\b(?:looking\s+for|open\s+to|seeking)\s+(?:a\s+)?(?:new\s+)?(?:project(?!\s+(?:manag|coordinat|lead|engineer|analyst|admin|director|owner|control|plan|office|portfolio|scheduler))s?|opportunit(?:y|ies)|assignment)s?\b/i,
   /\bin\s+response\s+(?:of|to)\s+your\b/i,
@@ -39,8 +37,7 @@ const EXCLUDE = [
   /\b(?:usc|us citizens?|citizens?|gc)(?: and| or|\/|,)? ?(?:usc|gc|ead)? only\b/i, /\bgreen card only\b/i,
   /\bgc\/?usc only\b/i, /\bonly gc\/?usc\b/i, /\bno h-?1b\b/i, /\bh-?1b (?:is )?not\b/i,
   /\bnot (?:open|accepting) (?:to|for) h-?1b\b/i, /\bts\/sci\b/i, /\bsecret clearance\b/i, /\bclearance required\b/i,
-  // consultant-marketing posts (someone advertising a candidate, not a job)
-  /\bcandidate hotlist\b/i, /\bhotlist attached\b/i, /\bupdated hotlist\b/i,
+  // clear consultant-marketing posts (someone advertising a candidate, not a job)
   /\b(?:i|we) have an? [^.\n]{0,80}consultants? (?:is |are )?available\b/i,
   /resume\s+of\s+(?:my|our)\s+(?:consultants?|candidates?)\b/i,
   /\b(?:attach\w*|attaching|find|sharing|shared)\b[^.\n]{0,60}\b(?:resume|profile|cv)\b[^.\n]{0,30}\b(?:of|for)\s+(?:my|our|one\s+of\s+my)\s+(?:consultants?|candidates?)\b/i,
@@ -51,8 +48,28 @@ const EXCLUDE = [
 ];
 // A candidate sheet: a "Name:" line followed later by Relocation / Visa / PP number / DOB lines.
 const CANDIDATE_SHEET = /^\W*name\s*[:\-][\s\S]{0,1500}?^\W*(?:relocation|visa(?:\s*status)?|pp\s*(?:number|no)|dob)\s*[:\-]/im;
+// Vendor-forwarded candidate profiles are not job openings. These labels and phrases are
+// strong profile signals and avoid relying only on a person's name in the posting title.
+const CANDIDATE_MARKETING = [
+  /^\s*candidate\s+name\s*[:\-]\s*\S/im,
+  /\bdear\s+vendors?\b[\s\S]{0,500}\b(?:candidate|consultant)\s+details?\b/i,
+  /\bplease find below\b[\s\S]{0,160}\b(?:candidate|consultant)\s+details?\b/i,
+  /\b(?:please find|sharing|submitting)\b[^\n]{0,100}\b(?:candidate|consultant)\s+(?:profile|resume|cv)\b/i,
+  /\b(?:candidate|consultant)\s+(?:available|hotlist)\b[^\n]{0,120}\b(?:c2c|w2|resume|profile|submission)\b/i,
+];
 
-// ── 2. Keep only AI/ML roles ─────────────────────────────────────────────────
+// Weaker profile clues. These only trigger a warning when paired with a Gmail sender; none
+// of them is sufficient on its own to discard a possible real job opening.
+const CANDIDATE_PROFILE_SIGNALS = [
+  /\blinkedin\.com\/in\//i,
+  /^\s*total\s+experience\s*[:\-]/im,
+  /^\s*current\s+(?:role|title|location)\s*[:\-]/im,
+  /^\s*education\s*[:\-]/im,
+  /\b(?:please find|attached|sharing)\b[^\n]{0,80}\b(?:my|our|the)?\s*(?:candidate|consultant)?\s*(?:resume|profile|cv)\b/i,
+  /^\s*(?:visa\s+status|relocation|work\s+authorization)\s*[:\-]/im,
+];
+
+// ── 2. Java / Spring relevance gate ──────────────────────────────────────────
 const AI_TITLE = [
   /\bai\b/i, /\ba\.i\./i, /\bai[\s/-]?ml\b/i, /\bml\b/i, /machine[\s-]?learning/i, /deep[\s-]?learning/i, /\bneural\b/i,
   /\bllms?\b/i, /gen(?:erative)?[\s-]?ai/i, /\bgenerative\b/i, /\bagentic\b/i, /\brag\b/i, /prompt engineer/i,
@@ -75,7 +92,7 @@ const AI_JD_TERMS = [
 
 // ── 3. Flags: drafted, but with a warning ────────────────────────────────────
 const FLAGS = [
-  { where: 'body',  re: /^\s*hotlist\s*$/im, say: "nvoids tagged this post 'hotlist' (that group carries real jobs and consultant profiles): check it's a job" },
+  { where: 'any',   re: /\bhot[\s._-]*list\b/i, say: "This post is marked 'hotlist'; it may be a real opening or a consultant profile, so check the description carefully" },
   { where: 'body',  re: /\bbench\s+sales\s+(?:recruiter|executive|manager|specialist|team)\b/i, say: 'Signed by a bench-sales recruiter: may be a consultant profile, not a requirement' },
   { where: 'any',   re: /\(\s*(?:no|need|avoid|only)\s*(?:and|or|,)?\s*\)|\bneed\s+or\b|\bonly\s+or\b|\bavoid\s+and\b/i, say: 'nvoids removed words from this post (a visa/work-authorization restriction may be hidden): read the posting before sending' },
   { where: 'title', re: /\b(?:h4\s*-?\s*ead|gc\s*-?\s*ead|opt|cpt|usc)\b/i, say: 'The title names a work-authorization status (H4 EAD / GC EAD / OPT / CPT / USC): check it fits you' },
@@ -91,27 +108,41 @@ const F2F = [
   /\b(?:on[\s-]?site|onsite)\s+(?:final\s+)?interviews?\b/i, /\binterview(?:s)?\s*(?:will be|is|:)?\s*(?:in[\s-]*person|on[\s-]?site|onsite)\b/i,
 ];
 
-// Java and Cloud/DevOps titles, for your Java (5, 7) and Cloud (6) resumes.
-// AI governance (folders 10/11) and AI/IAM product owner (folder 13) roles.
-const GOV_TITLE = /\b(?:ai|model|algorithmic)\s+(?:governance|risk|review|ethics|assurance|compliance)\b|responsible\s+ai|model\s+risk|governance\s+architect/i;
-const PO_TECH = /\b(?:ai|ml|llm|genai|agentic|machine learning|iam|identity(?:\s+and|\s+&)?\s+access|entra|azure ad|okta|sailpoint|zero trust|sso|oauth)\b/i;
-const JAVA_TITLE = [/\bjava\b/i, /\bj2ee\b/i, /\bspring(?:\s*boot)?\b/i, /\bfull[\s-]?stack\b/i, /\bback[\s-]?end\b/i, /\bmicroservices?\b/i];
+// Require Java stack evidence. Generic full-stack/backend titles qualify only when the JD
+// also names Java, so unrelated React, Python, and Node roles don't pass on title alone.
+const JAVA_TITLE = [/\bjava\b/i, /\bj2ee\b/i, /\bspring(?:\s*boot)?\b/i];
+const JAVA_ROLE_TITLE = [/\bfull[\s-]?stack\b/i, /\bback[\s-]?end\b/i, /\bmicroservices?\b/i];
+// Approval history is strongest for Java developer/backend/full-stack roles. Keep
+// secondary tracks visible when Java is only mentioned in the body, but ask for a
+// deliberate review instead of silently treating them as equally relevant.
+const PREFERENCE_AI_TITLE = [
+  /\bai\b/i, /\ba\.i\./i, /\bai[\s/-]?ml\b/i, /\bml\b/i, /machine[\s-]?learning/i,
+  /deep[\s-]?learning/i, /\bllms?\b/i, /gen(?:erative)?[\s-]?ai/i, /\bagentic\b/i,
+  /\brag\b/i, /\bdata scientist\b/i, /\bapplied scientist\b/i, /\bforward deployed\b/i,
+];
+const PREFERENCE_CLOUD_TITLE = [
+  /\bcloud\b/i, /\bdevops\b/i, /\bsre\b/i, /\bsite reliability\b/i,
+  /\bplatform engineer\b/i, /\binfrastructure engineer\b/i, /\baws (?:solution|solutions) architect\b/i,
+];
+const OTHER_TRACK_TITLE = [
+  /\bdata (?:engineer|architect|analyst)\b/i,
+  /\b(?:python|golang|go|node\.?js|\.net|c#|ruby|php|rust)\b/i,
+  /\b(?:frontend|front-end|ui)\b/i,
+];
+const HANDS_ON_JAVA_TITLE = /\b(?:developer|engineer|programmer|full[\s-]?stack|back[\s-]?end|microservices?)\b/i;
 const JAVA_JD = [
   /\bjava\b/i, /\bj2ee\b|\bjakarta\s+ee\b/i,
   /\bspring\s*(?:boot|framework|mvc|security|cloud|data|webflux)\b/i,
   /\bhibernate\b|\b(?:jpa|jdbc|jvm)\b/i,
   /\b(?:servlet|jsp|tomcat|jboss|wildfly)\b/i,
 ];
-const CLOUD_TITLE = [/\bcloud\b/i, /\bdev\s?ops\b/i, /\bdevsecops\b/i, /\bsre\b/i, /site reliability/i, /\bplatform engineer/i,
-  /\binfrastructure engineer/i, /\bkubernetes\b/i, /\bterraform\b/i, /\b(?:aws|azure|gcp)\s+(?:architect|engineer)\b/i, /\bsolutions?\s+architect\b/i];
 
 // Vendor blacklist (Vendors tab). A term matches the recruiter's email domain or address, the company
 // name, or appears as a phrase in the JD (e.g. "tanisha systems" in a gmail posting's signature).
 export function blacklistTerms() {
   try { return db.prepare(`SELECT term FROM vendor_blacklist`).all().map(r => r.term); } catch { return []; }
 }
-export function blacklistHit(job) {
-  const terms = blacklistTerms();
+export function blacklistHit(job, terms = blacklistTerms()) {
   if (!terms.length) return '';
   const email = String(job.recruiter_email ?? job.to_email ?? '').toLowerCase();
   const company = String(job.company ?? '').toLowerCase();
@@ -126,12 +157,12 @@ export function blacklistHit(job) {
   return '';
 }
 
-export function classify(job) {
+export function classify(job, blacklist = blacklistTerms()) {
   const title = job.title ?? '';
   const jd = cleanJd(job.jd_text ?? '');   // without nvoids' auto "Keywords:" line, which names AI terms on non-AI posts
   const both = `${title}\n${jd}`;
 
-  const bl = blacklistHit(job);
+  const bl = blacklistHit(job, blacklist);
   if (bl) return { keep: false, reason: `blacklisted vendor: ${bl}`, flags: [] };
   const t = first(EXCLUDE_TITLE, title);
   if (t) return { keep: false, reason: `title skip: "${title.match(t)[0].trim()}"`, flags: [] };
@@ -140,32 +171,63 @@ export function classify(job) {
   const f2f = first(F2F, both);
   if (f2f) return { keep: false, reason: `skip: face-to-face interview ("${both.match(f2f)[0].trim()}")`, flags: [] };
   if (CANDIDATE_SHEET.test(jd.slice(0, 4000))) return { keep: false, reason: 'skip: consultant profile sheet, not a job', flags: [] };
+  const candidatePost = first(CANDIDATE_MARKETING, jd);
+  if (candidatePost) return { keep: false, reason: 'skip: candidate profile marketed to vendors, not a job opening', flags: [] };
 
-  // An AI word in the title is enough. One only in the JD's opening lines ("AI-assisted engineering")
-  // also needs 2+ real AI/ML terms in the JD, so a network engineer who "uses AI tools" doesn't pass.
-  // Java and Cloud/DevOps roles are kept too (your folders 5, 7 and 6); the damage formula sends them the
-  // right resume.
-  const jdHits = AI_JD_TERMS.filter(re => re.test(jd)).length;
-  const titleHit = first(AI_TITLE, title);
-  const headHit = first(AI_TITLE, jd.slice(0, 400));
-  const javaHit = first(JAVA_TITLE, title);
-  const javaJdHit = first(JAVA_JD, jd);
-  const cloudHit = first(CLOUD_TITLE, title);
-  let reason;
-  if (titleHit) reason = `AI/ML title ("${title.match(titleHit)[0].trim()}")`;
-  else if (headHit && jdHits >= 2) reason = `AI/ML role in JD ("${jd.slice(0, 400).match(headHit)[0].trim()}", ${jdHits} AI terms)`;
-  else if (jdHits >= 4) reason = `AI/ML JD (${jdHits} AI terms)`;
-  else if (javaHit) reason = `Java role ("${title.match(javaHit)[0].trim()}")`;
-  else if (javaJdHit) reason = `Java-related JD ("${jd.match(javaJdHit)[0].trim()}")`;
-  else if (cloudHit) reason = `Cloud/DevOps role ("${title.match(cloudHit)[0].trim()}")`;
-  else if (GOV_TITLE.test(title)) reason = `AI governance role ("${title.match(GOV_TITLE)[0].trim()}")`;
-  else if (/product owner/i.test(title) && PO_TECH.test(jd)) reason = `Technical product owner (AI/IAM: "${jd.match(PO_TECH)[0].trim()}")`;
-  else return { keep: false, reason: `not AI/ML, Java or Cloud (${jdHits} AI terms in JD)`, flags: [] };
+  // Only keep Java / Spring roles. A Java-family title is sufficient; a generic full-stack,
+  // backend, or microservices title needs at least one Java signal in the JD. Other titles
+  // need two separate Java stack signals so incidental mentions don't qualify.
+  const javaTitleHit = first(JAVA_TITLE, title);
+  const javaRoleTitleHit = first(JAVA_ROLE_TITLE, title);
+  const javaJdHits = JAVA_JD.filter(re => re.test(jd)).length;
+  const aiTitleHit = first(PREFERENCE_AI_TITLE, title);
+  const cloudTitleHit = first(PREFERENCE_CLOUD_TITLE, title);
+  const otherTrackHit = first(OTHER_TRACK_TITLE, title);
+  const mixedRoleHasJavaEvidence = javaRoleTitleHit && javaJdHits >= 2 && /\bjava\b/i.test(jd);
+
+  // Use the title to distinguish Java development jobs from unrelated roles that only
+  // mention Java somewhere in a long JD. Mixed Java full-stack roles remain eligible
+  // when the JD has multiple concrete Java-stack signals.
+  if (/\barchitect\b/i.test(title) && !HANDS_ON_JAVA_TITLE.test(title)) {
+    return { keep: false, reason: 'non-target role: architect title without a hands-on Java developer/engineer signal', flags: [] };
+  }
+  if (aiTitleHit && !javaTitleHit && !mixedRoleHasJavaEvidence) {
+    return { keep: false, reason: `non-target role: AI/ML-focused title without a clear Java development match ("${title.match(aiTitleHit)[0].trim()}")`, flags: [] };
+  }
+  if (cloudTitleHit && !javaTitleHit && !mixedRoleHasJavaEvidence) {
+    return { keep: false, reason: `non-target role: cloud/DevOps-focused title without a clear Java development match ("${title.match(cloudTitleHit)[0].trim()}")`, flags: [] };
+  }
+  if (otherTrackHit && !javaTitleHit && !mixedRoleHasJavaEvidence) {
+    return { keep: false, reason: `non-target role: title is focused on another technology ("${title.match(otherTrackHit)[0].trim()}")`, flags: [] };
+  }
+  let reason = '';
+  if (javaTitleHit) reason = `Java role ("${title.match(javaTitleHit)[0].trim()}")`;
+  else if (javaRoleTitleHit && javaJdHits >= 1) reason = `Java stack role ("${title.match(javaRoleTitleHit)[0].trim()}", ${javaJdHits} Java stack signal${javaJdHits === 1 ? '' : 's'} in JD)`;
+  else if (javaJdHits >= 2) reason = `Java stack JD (${javaJdHits} Java stack signals)`;
+  else return { keep: false, reason: 'not a Java / Spring role', flags: [] };
 
   const flags = FLAGS.filter(f => {
     const text = f.where === 'title' ? title : f.where === 'body' ? jd : both;
     return f.re.test(text);
   }).map(f => f.say);
+  const javaTitle = first(JAVA_TITLE, title);
+  if (/\barchitect\b/i.test(title)) {
+    flags.push('Preference check: your history is strongly tilted toward Java developer roles (4 of 42 architect-title jobs were sent). Confirm this is hands-on Java development before approving.');
+  }
+  if (!javaTitle && first(PREFERENCE_AI_TITLE, title)) {
+    flags.push('Preference check: your history favors Java development over AI/ML-only roles. Confirm Java is a core requirement here, not just a JD mention.');
+  }
+  if (!javaTitle && first(PREFERENCE_CLOUD_TITLE, title)) {
+    flags.push('Preference check: your history favors Java development over cloud/DevOps-only roles. Confirm Java development is the main job before approving.');
+  }
+  if (!javaTitle && otherTrackHit && mixedRoleHasJavaEvidence) {
+    flags.push('Mixed-stack preference check: this title names another technology. Confirm Java/Spring is the main stack in the job description.');
+  }
+  const gmailRecruiter = /@gmail\.com$/i.test(String(job.recruiter_email ?? '').trim());
+  const profileSignalCount = CANDIDATE_PROFILE_SIGNALS.filter(re => re.test(jd)).length;
+  if (gmailRecruiter && profileSignalCount >= 2) {
+    flags.push(`Possible candidate profile: Gmail sender plus ${profileSignalCount} profile signals in the description; review before approving`);
+  }
   return { keep: true, reason, flags };
 }
 

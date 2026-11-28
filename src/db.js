@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS applications (
   flags_json      TEXT,                         -- warnings from the filters (hotlist tag, scrubbed words…)
   thin            INTEGER NOT NULL DEFAULT 0,   -- JD named too few skills to rank resumes reliably
   locked          INTEGER NOT NULL DEFAULT 0,   -- resume chosen by a vendor lock, not by matching
-  status          TEXT NOT NULL DEFAULT 'draft', -- draft | queued | sending | sent | held | failed | skipped
+  status          TEXT NOT NULL DEFAULT 'draft', -- draft | queued | sending | sent | held | failed | skipped | expired | duplicate
   hold_kind       TEXT,                         -- same_day | lock_missing | lock_low_fit | lock_edited | repost | weekly_cap
   hold_reason     TEXT,
   todays_folder   TEXT,                         -- same-day hold: the folder this vendor already got today

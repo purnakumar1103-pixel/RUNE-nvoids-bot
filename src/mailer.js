@@ -8,7 +8,7 @@
 // after a held or failed email, and none before the first send after idle.
 import { config, dailyCap } from './config.js';
 import { db, now, logEvent, audit, getState, setState, setJobStatus, getApp, updateApp } from './db.js';
-import { resolveForSend, sentTodayCount, dailyCapSentTodayCount } from './rules.js';
+import { resolveForSend, sentTodayCount, dailyCapSentTodayCount, normTitle, similarity } from './rules.js';
 import { buildDraft, deliver, appendHistory, assertNoJobDetails } from './email.js';
 
 const rand = (min, max) => Math.round((min + Math.random() * Math.max(0, max - min)) * 1000);
@@ -57,6 +57,45 @@ function nextForCap(queue, sent, cap) {
   return queue.find(row => row.source === 'manual') ?? first;
 }
 
+// Once an application is actually sent, close older unapproved copies of the same
+// posting from the same recruiter. Matching title alone is too broad for cleanup;
+// require the JD to be near-identical as well.
+function retireDuplicateDrafts(sentApp, sentJob) {
+  const sentTitle = normTitle(sentJob.title);
+  if (!sentTitle || !sentApp.sent_at) return [];
+  const candidates = db.prepare(`SELECT a.id app_id, a.job_id, a.created_at, j.title, j.jd_text
+                               FROM applications a JOIN jobs j ON j.id = a.job_id
+                               WHERE a.status = 'draft' AND lower(a.to_email) = lower(?) AND a.id != ?
+                                 AND j.source IS NOT 'manual' AND a.created_at <= ?
+                               ORDER BY a.created_at`)
+    .all(sentApp.to_email, sentApp.id, sentApp.sent_at);
+  const closed = [];
+  for (const draft of candidates) {
+    if (normTitle(draft.title) !== sentTitle) continue;
+    const sim = similarity(sentJob.jd_text, draft.jd_text);
+    if (sim < config.repostSimilarity) continue;
+    const reason = `Duplicate of sent posting #${sentApp.job_id} (${Math.round(sim * 100)}% JD similarity; sent ${sentApp.sent_at})`;
+    updateApp(draft.app_id, { status: 'duplicate', error: reason });
+    setJobStatus(draft.job_id, 'filtered_out', reason);
+    closed.push({ app_id: draft.app_id, job_id: draft.job_id, similarity: Math.round(sim * 100) });
+  }
+  return closed;
+}
+
+export function reconcileRecentDuplicateDrafts() {
+  const sent = db.prepare(`SELECT a.id, a.job_id, a.to_email, a.sent_at, j.title, j.jd_text
+                           FROM applications a JOIN jobs j ON j.id = a.job_id
+                           WHERE a.status = 'sent' AND j.source IS NOT 'manual'
+                             AND a.sent_at >= datetime('now','localtime', ?)
+                           ORDER BY a.sent_at DESC`).all(`-${config.duplicateWindowDays} days`);
+  const closed = sent.flatMap(row => retireDuplicateDrafts(row, row));
+  if (closed.length) {
+    logEvent('info', 'duplicate_drafts_retired', null,
+      `Closed ${closed.length} older unapproved duplicate posting(s) after checking sent history`, { duplicates: closed });
+  }
+  return closed.length;
+}
+
 export function queueStatus() {
   const q = queuedInOrder();
   const waitingLater = db.prepare(`SELECT COUNT(*) n FROM applications WHERE status = 'queued' AND send_after > ?`).get(now()).n;
@@ -69,6 +108,26 @@ export function queueStatus() {
 }
 
 let capLoggedFor = '';
+
+// Older versions marked every socket error failed, even when Gmail may already have accepted
+// the message. Move those historic ambiguous outcomes behind the same Sent-folder check.
+function holdAmbiguousLegacyFailures() {
+  const rows = db.prepare(`SELECT id, job_id, error FROM applications
+                           WHERE status = 'failed'
+                             AND (lower(error) LIKE '%unexpected socket close%'
+                                  OR lower(error) LIKE '%econnreset%'
+                                  OR lower(error) LIKE '%epipe%'
+                                  OR lower(error) LIKE '%socket disconnected%')
+                             AND lower(error) NOT LIKE '%before secure tls connection was established%'`).all();
+  for (const app of rows) {
+    const reason = `Previous SMTP connection ended without confirming delivery (${app.error}). The email may have reached the recipient. Check Gmail Sent before retrying.`;
+    updateApp(app.id, { status: 'held', hold_kind: 'delivery_unknown', hold_reason: reason });
+    setJobStatus(app.job_id, 'held', 'delivery confirmation missing; check Gmail Sent before retrying');
+  }
+  if (rows.length) logEvent('warn', 'legacy_delivery_unknown', null,
+    `Moved ${rows.length} previous socket-failure application(s) to a delivery check hold`);
+  return rows.length;
+}
 
 async function sendNext() {
   if (sendingPaused()) return;
@@ -128,11 +187,21 @@ async function sendNext() {
 
   updateApp(a.id, { status: 'sending' });
   try {
-    const messageId = await deliver({ to: a.to_email, subject: a.subject, body: a.body, resumePath: a.resume_path, cc: a.cc_emails === null ? undefined : a.cc_emails.split(',').filter(Boolean) });
+    const messageId = await deliver({ jobId: a.job_id, to: a.to_email, subject: a.subject, body: a.body, resumePath: a.resume_path, cc: a.cc_emails === null ? undefined : a.cc_emails.split(',').filter(Boolean) });
     const t = now();
     updateApp(a.id, { status: 'sent', sent_at: t, message_id: messageId, error: null, hold_kind: null, hold_reason: null });
     setJobStatus(a.job_id, 'sent', `resume folder ${a.resume_folder}`);
     logEvent('info', 'sent', a.job_id, `Sent to ${a.to_email} with resume folder ${a.resume_folder}${next.priority ? ' (priority)' : ''}`, { messageId });
+    try {
+      const retired = retireDuplicateDrafts({ ...getApp(a.id), sent_at: t }, job);
+      if (retired.length) {
+        logEvent('info', 'duplicate_drafts_retired', a.job_id,
+          `Closed ${retired.length} older unapproved near-identical draft(s) for ${a.to_email}`, { duplicates: retired });
+      }
+    } catch (e) {
+      // Cleanup follows a successful delivery; it must never turn a sent email into a retryable failure.
+      logEvent('error', 'duplicate_cleanup_failed', a.job_id, `Email was sent, but duplicate drafts could not be closed: ${e.message}`);
+    }
     try { appendHistory(getApp(a.id), job); }
     catch (e) { logEvent('error', 'history_failed', a.job_id, `Sent, but could not write Sent_History.md: ${e.message}`); }
 
@@ -140,6 +209,13 @@ async function sendNext() {
     setState('pace_normal_after', Date.now() + rand(config.paceMinSeconds, config.paceMaxSeconds));
     setState('pace_priority_after', Date.now() + rand(config.priorityPaceMinSeconds, config.priorityPaceMaxSeconds));
   } catch (e) {
+    if (e.deliveryState === 'unknown') {
+      const reason = `Gmail closed the connection before confirming delivery (${e.message}). The email may have reached the recipient. Check Gmail Sent before retrying.`;
+      updateApp(a.id, { status: 'held', hold_kind: 'delivery_unknown', hold_reason: reason, error: e.message });
+      setJobStatus(a.job_id, 'held', 'delivery confirmation missing; check Gmail Sent before retrying');
+      logEvent('error', 'delivery_unknown', a.job_id, `Delivery to ${a.to_email} is unconfirmed; held to prevent an automatic duplicate`, e.smtpDetails);
+      return;
+    }
     updateApp(a.id, { status: 'failed', error: e.message });
     setJobStatus(a.job_id, 'failed', e.message);
     logEvent('error', 'send_failed', a.job_id, `Send to ${a.to_email} failed: ${e.message}`);
@@ -148,6 +224,7 @@ async function sendNext() {
 
 let busy = false;
 export function startMailer() {
+  holdAmbiguousLegacyFailures();
   const tick = async () => {
     if (busy) return;
     busy = true;

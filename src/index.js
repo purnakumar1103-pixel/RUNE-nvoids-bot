@@ -6,7 +6,7 @@ import { db, logEvent, now } from './db.js';
 import { pollOnce } from './pipeline.js';
 import { listResumeFiles } from './resumes.js';
 import { startServer } from './server.js';
-import { startMailer } from './mailer.js';
+import { startMailer, reconcileRecentDuplicateDrafts } from './mailer.js';
 import { refreshDrafts, clearStaleRematch } from './actions.js';
 
 const once = process.argv.includes('--once');
@@ -17,6 +17,8 @@ if (stuck.changes) logEvent('warn', 'recovered', null, `${stuck.changes} send(s)
 
 refreshDrafts();
 clearStaleRematch();
+try { reconcileRecentDuplicateDrafts(); }
+catch (e) { logEvent('error', 'duplicate_reconcile_failed', null, `Could not check recent duplicate drafts: ${e.message}`); }
 
 const resumes = listResumeFiles();
 logEvent('info', 'startup', null, `Starting. Resumes found: ${resumes.map(r => r.folder).join(', ') || 'NONE'} in ${config.resumesDir}. Gmail ${emailConfigured() ? 'configured' : 'NOT configured'}${config.dryRun ? '. DRY RUN: nothing will be sent' : ''}.`);

@@ -80,7 +80,7 @@ export function nextMonday() { const d = startOfWeek(); d.setDate(d.getDate() + 
 export function tomorrow() { const d = new Date(); d.setHours(24, 5, 0, 0); return fmtLocal(d); }
 
 function sentTo(address) {
-  return db.prepare(`SELECT a.*, j.title, j.jd_text FROM applications a JOIN jobs j ON j.id = a.job_id
+  return db.prepare(`SELECT a.*, j.title, j.jd_text, j.posted_raw FROM applications a JOIN jobs j ON j.id = a.job_id
                      WHERE a.status = 'sent' AND lower(a.to_email) = ? ORDER BY a.sent_at DESC`).all(address);
 }
 
@@ -90,12 +90,12 @@ export function findRepost(app, job) {
   for (const s of sentTo(v.address)) {
     if (s.job_id === job.id) continue;
     if (nt && normTitle(s.title) === nt && s.sent_at >= daysAgo(config.duplicateWindowDays)) {
-      return `${v.address} already got “${s.title}” on ${s.sent_at} (same job title within ${config.duplicateWindowDays} days)`;
+      return `${v.address} already got “${s.title}” from posting #${s.job_id}${s.posted_raw ? ` (posted ${s.posted_raw})` : ''} on ${s.sent_at} (same job title within ${config.duplicateWindowDays} days)`;
     }
     if (s.sent_at >= hoursAgo(config.repostCooldownHours)) {
       const sim = similarity(job.jd_text, s.jd_text);
       if (sim >= config.repostSimilarity) {
-        return `${v.address} got a ${Math.round(sim * 100)}% identical job description on ${s.sent_at} (“${s.title}”) — likely the same job reposted`;
+        return `${v.address} got a ${Math.round(sim * 100)}% identical job description from posting #${s.job_id} on ${s.sent_at} (“${s.title}”) — likely the same job reposted`;
       }
     }
   }

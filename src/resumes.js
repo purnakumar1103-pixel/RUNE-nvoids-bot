@@ -15,6 +15,7 @@ import mammoth from 'mammoth';
 import { config, ROOT } from './config.js';
 import { logEvent } from './db.js';
 import { jdWeights, extraSkillWeights, altGroups, matchOne, countTerms, countLiteralTerm, cleanJd, display, EMAIL_OMIT } from './matcher.js';
+import { groupResumeSkills } from './resume-sections.js';
 
 // ── Library ───────────────────────────────────────────────────────────────────
 
@@ -55,6 +56,23 @@ async function loadResume(info) {
 function diskCachePath(path) {
   const key = createHash('sha256').update(resolvePath(path)).digest('hex');
   return join(RESUME_CACHE_DIR, `${key}.json`);
+}
+
+// Group the already-matched skills for display only; this does not change match scoring.
+export async function resumeSkillSections(path, matchedSkills = []) {
+  let text = path ? cache.get(path)?.text : null;
+  if (!text && path) {
+    try {
+      const saved = JSON.parse(readFileSync(diskCachePath(path), 'utf8'));
+      if (typeof saved.text === 'string') text = saved.text;
+    } catch {}
+  }
+  if (!text && path && existsSync(path)) {
+    try { text = (await mammoth.extractRawText({ path })).value.replace(/\r/g, ''); }
+    catch {}
+  }
+
+  return groupResumeSkills(text ?? '', matchedSkills);
 }
 
 function makeResumeEntry({ folder, name, path }, stat, saved) {
