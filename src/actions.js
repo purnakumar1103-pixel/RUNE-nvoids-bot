@@ -1,6 +1,7 @@
 // Everything you can do to a draft from the dashboard. Approving only QUEUES the email — the paced
 // mailer (mailer.js) sends it, after re-checking the vendor rules.
 import { db, now, logEvent, audit, setJobStatus, getApp, updateApp, getState, setState } from './db.js';
+import { existsSync } from 'node:fs';
 import { listResumeFiles, rankResumes } from './resumes.js';
 import { config } from './config.js';
 import { buildDraft, assertNoSourceMention, assertNoJobDetails, normalizeCcEmails, ccFor } from './email.js';
@@ -19,7 +20,13 @@ function mustGet(id) {
 function switchResume(app, folder) {
   const file = listResumeFiles().find(f => f.folder === String(folder));
   if (!file) throw new Error(`Resume folder ${folder} not found`);
-  if (file.folder === app.resume_folder) return app;
+  if (file.folder === app.resume_folder) {
+    if (file.path !== app.resume_path) {
+      updateApp(app.id, { resume_path: file.path });
+      return getApp(app.id);
+    }
+    return app;
+  }
   const ranked = JSON.parse(app.ranking_json || '[]');
   const entry = ranked.find(r => r.folder === file.folder) ?? { folder: file.folder, matched: [] };
   const fields = { resume_folder: file.folder, resume_path: file.path, match_score: entry.score ?? null };
@@ -45,6 +52,10 @@ export function approve(id, edits = {}) {
     throw new Error(`${lockLabel(lock)} is locked to resume folder ${lock.resume_folder}. Change the lock on the Vendors tab first.`);
   }
   if (wanted !== app.resume_folder) app = switchResume(app, wanted);
+  const currentResume = listResumeFiles().find(f => f.folder === app.resume_folder);
+  if (!currentResume || currentResume.path !== app.resume_path) {
+    throw new Error('The selected resume is not in the current RESUMES_DIR. Re-match this draft or choose a current resume before approving.');
+  }
 
   const fields = { to_email: to, status: 'queued', queued_at: now(), approved_at: now(), hold_kind: null, hold_reason: null, todays_folder: null, error: null };
   if (edits.subject !== undefined) fields.subject = String(edits.subject);
@@ -190,7 +201,7 @@ export function resolveHold(id, decision) {
 // ── Re-match ─────────────────────────────────────────────────────────────────
 // Score a draft again against every resume currently in the folders (new resumes, the current matcher).
 // Unedited text: switch to the best resume and rewrite the text for it. Edited text: keep your text and
-// your resume, only refresh the scores in the dropdown. A vendor lock still decides the resume.
+// your resume and text, but refresh its path and the scores in the dropdown. A vendor lock still decides the resume.
 export async function rematch(id) {
   const app = mustGet(id);
   if (!['draft', 'failed'].includes(app.status)) throw new Error(`Can't re-match: it is ${app.status}`);
@@ -207,7 +218,10 @@ export async function rematch(id) {
     const d = buildDraft(job, best, { thin: Boolean(fields.thin) });
     Object.assign(fields, { resume_folder: best.folder, resume_path: best.path, match_score: best.score, subject: d.subject, body: d.body, auto_body: d.body });
   } else {
-    fields.match_score = ordered.find(r => r.folder === app.resume_folder)?.score ?? app.match_score;
+    const selected = ordered.find(r => r.folder === app.resume_folder);
+    if (!selected) throw new Error(`Selected resume ${app.resume_folder} is no longer in RESUMES_DIR; choose a current resume before approving.`);
+    fields.match_score = selected.score;
+    fields.resume_path = selected.path; // preserve the edit, but refresh a file moved with the same name
   }
   updateApp(app.id, fields);
   const changed = !edited && best.folder !== app.resume_folder;
@@ -299,6 +313,36 @@ export function refreshDrafts() {
   }
   if (n) logEvent('info', 'drafts_refreshed', null, `Rewrote ${n} unapproved draft(s) with the current email template`);
   return n;
+}
+
+// Resume IDs are based on filenames, but applications also persist absolute paths.
+// When RESUMES_DIR moves, refresh active application and ranking paths by that stable ID.
+export function refreshResumePaths() {
+  const files = new Map(listResumeFiles().map(file => [String(file.folder), file]));
+  const apps = db.prepare(`SELECT id, job_id, status, resume_folder, resume_path, ranking_json, error
+                           FROM applications WHERE status IN ('draft','queued','held','failed')`).all();
+  let repaired = 0, unavailable = 0;
+  for (const app of apps) {
+    const selected = files.get(String(app.resume_folder));
+    if (!selected) { if (!existsSync(app.resume_path)) unavailable++; continue; }
+    const fields = {};
+    if (app.resume_path !== selected.path) fields.resume_path = selected.path;
+    if (app.error?.startsWith('Resume file is missing:')) fields.error = null;
+    let ranking;
+    try { ranking = JSON.parse(app.ranking_json || '[]'); } catch { ranking = null; }
+    if (Array.isArray(ranking)) {
+      let changed = false;
+      for (const candidate of ranking) {
+        const file = files.get(String(candidate.folder));
+        if (file && candidate.path !== file.path) { candidate.path = file.path; changed = true; }
+      }
+      if (changed) fields.ranking_json = JSON.stringify(ranking);
+    }
+    if (Object.keys(fields).length) { updateApp(app.id, fields); repaired++; }
+  }
+  if (repaired || unavailable) logEvent('info', 'resume_paths_refreshed', null,
+    `Updated ${repaired} active application(s) to resume files in the current RESUMES_DIR${unavailable ? `; ${unavailable} missing resume ID(s) could not be resolved` : ''}`);
+  return { repaired, unavailable };
 }
 
 // ── Locks ────────────────────────────────────────────────────────────────────

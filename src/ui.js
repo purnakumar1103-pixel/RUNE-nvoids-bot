@@ -113,6 +113,10 @@ pre{white-space:pre-wrap;font:12.5px/1.45 ui-monospace,'Cascadia Code',Consolas,
 .kw .m{border-color:var(--accent2);color:var(--accent2)}
 .resume-skill-sections{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-top:5px}.resume-skill-group{min-width:0;padding:5px 6px;border:1px solid var(--line);border-radius:6px}.resume-skill-group b{display:block;color:var(--ink);font-size:11px;margin-bottom:2px}.resume-skill-group .m{padding:1px 6px;margin:1px;font-size:11px}
 .resume-search{margin:3px 0 5px}.resume-search-count{margin:0 0 4px}
+.resume-preview-row{display:flex;gap:8px;align-items:center;margin-top:7px}.resume-preview-dialog{width:min(1000px,94vw);height:min(900px,92vh);padding:0;border:1px solid var(--line);border-radius:12px;background:var(--card-solid);color:var(--ink);box-shadow:0 20px 80px #000a}
+.resume-preview-dialog::backdrop{background:rgba(0,0,0,.76);backdrop-filter:blur(3px)}.resume-preview-head{height:48px;padding:8px 12px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line)}
+.resume-preview-head strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resume-preview-frame{display:block;width:100%;height:calc(100% - 48px);border:0;background:#e8eceb}
+.resume-feedback{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 12px}.match-evidence{margin-top:8px}.match-evidence summary{color:var(--accent2);cursor:pointer}.match-evidence ul{padding-left:20px;margin:6px 0}.match-evidence li{margin:4px 0}.match-evidence b{color:var(--ink)}
 .cc-picker details{margin-top:6px;border:1px solid var(--line);border-radius:8px;background:var(--field)}
 .cc-picker summary{padding:7px 10px;color:var(--accent2);cursor:pointer;font-size:12px}
 .cc-picker details[open] summary{border-bottom:1px solid var(--line)}
@@ -180,6 +184,38 @@ const CLIENT_JS = `
 async function post(url, data){
   const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Nvoids-Bot':'1'},body:JSON.stringify(data||{})});
   return r.json();
+}
+function previewResume(id, button){
+  const card = button.closest('.draft');
+  const select = card?.querySelector('select[name="resume_folder"]');
+  const dialog = card?.querySelector('[data-resume-preview-dialog]');
+  if (!select || !dialog) return;
+  const option = select.selectedOptions[0];
+  dialog.querySelector('[data-resume-preview-title]').textContent = option?.textContent || 'Resume preview';
+  dialog.querySelector('iframe').src = '/api/resume-preview/' + encodeURIComponent(id) + '?folder=' + encodeURIComponent(select.value);
+  dialog.showModal();
+}
+function closeResumePreview(button){
+  const dialog = button.closest('dialog');
+  if (!dialog) return;
+  dialog.close();
+  dialog.querySelector('iframe').src = 'about:blank';
+}
+async function recordMatchFeedback(id, button){
+  const card = button.closest('.draft');
+  const folder = card?.querySelector('select[name="resume_folder"]')?.value;
+  const status = card?.querySelector('[data-match-feedback-status]');
+  if (!folder || !status) return;
+  button.disabled = true;
+  status.textContent = 'Saving confirmed match…';
+  try {
+    const result = await post('/api/match-feedback/' + id, {expected_folder:folder});
+    status.textContent = result.ok ? 'Saved as a confirmed match for future benchmarking.' : (result.error || 'Could not save feedback.');
+    status.className = result.ok ? 'meta ok' : 'meta bad';
+  } catch {
+    status.textContent = 'Could not save feedback.';
+    status.className = 'meta bad';
+  } finally { button.disabled = false; }
 }
 function ccValues(raw){ return String(raw || '').split(/[;,\\n]/).map(s => s.trim()).filter(Boolean) }
 const ccSaveState = new WeakMap();
@@ -442,7 +478,7 @@ async function holdAction(id, decision, btn){
   if (!j.ok) { alert(j.error); btn.disabled = false; return }
   if (decision === 'to_draft') openItem(current); else markDone('✓ Done — back in the queue', id, 'queued');
 }
-function renderChangedResumeSkills(container, groups, skills, note) {
+function renderChangedResumeSkills(container, groups, skills, note, evidence = []) {
   container.replaceChildren();
   const status = document.createElement('i'); status.textContent = note; container.append(status);
   container.append(document.createElement('br'));
@@ -452,17 +488,29 @@ function renderChangedResumeSkills(container, groups, skills, note) {
   if (!groups.length) {
     container.append(document.createTextNode('In this resume: '));
     if (skills.length) addChips(container, skills); else container.append(document.createTextNode('—'));
-    return;
+  } else {
+    const heading = document.createElement('b'); heading.textContent = 'Skills by section:'; container.append(heading);
+    const list = document.createElement('div'); list.className = 'resume-skill-sections';
+    for (const group of groups) {
+      const row = document.createElement('div'); row.className = 'resume-skill-group';
+      const title = document.createElement('b'); title.textContent = group.title; row.append(title);
+      const chips = document.createElement('div'); addChips(chips, group.skills); row.append(chips);
+      list.append(row);
+    }
+    container.append(list);
   }
-  const heading = document.createElement('b'); heading.textContent = 'Skills by section:'; container.append(heading);
-  const list = document.createElement('div'); list.className = 'resume-skill-sections';
-  for (const group of groups) {
-    const row = document.createElement('div'); row.className = 'resume-skill-group';
-    const title = document.createElement('b'); title.textContent = group.title; row.append(title);
-    const chips = document.createElement('div'); addChips(chips, group.skills); row.append(chips);
-    list.append(row);
+  if (evidence.length) {
+    const details = document.createElement('details'); details.className = 'match-evidence';
+    const summary = document.createElement('summary'); summary.textContent = 'Resume evidence'; details.append(summary);
+    const snippets = document.createElement('ul');
+    for (const item of evidence.slice(0, 8)) {
+      const li = document.createElement('li');
+      const label = document.createElement('b'); label.textContent = item.skill + ' · ' + item.strength + ': ';
+      li.append(label, document.createTextNode((item.snippets || []).join(' … ')));
+      snippets.append(li);
+    }
+    details.append(snippets); container.append(details);
   }
-  container.append(list);
 }
 document.addEventListener('change', async e => {
   if (e.target.name !== 'resume_folder') return;
@@ -477,7 +525,7 @@ document.addEventListener('change', async e => {
     if (e.target.value !== folder) return;
     renderChangedResumeSkills(kw, result.sections ?? [], result.skills ?? [], result.ok
       ? 'Resume changed. If you have not edited the text, it is rewritten for this resume when you approve.'
-      : 'Resume changed. Section details are unavailable; matching is unchanged.');
+      : 'Resume changed. Section details are unavailable; matching is unchanged.', result.evidence ?? []);
   } catch {
     if (e.target.value === folder) renderChangedResumeSkills(kw, [], [], 'Resume changed. Section details are unavailable; matching is unchanged.');
   }
@@ -882,11 +930,22 @@ function formulaLine(r) {
   const f = r.formula;
   if (!f) return '';
   const bits = [`d ${f.d}`, `Base ${f.base}`];
+  if (f.strategy === 'evidence') bits.push(`evidence ${f.evidenceKeyword}/${f.rawKeyword} keyword`);
+  if (f.semanticShift) bits.push(`semantic ${f.semanticShift > 0 ? '+' : ''}${f.semanticShift}`);
   if (f.dmgType !== 1) bits.push(`multi-stack ×${f.dmgType} (${f.clusters.join(' + ')})`);
   if (f.crit !== 1) bits.push(`custom ×${f.crit}`);
   if (f.res !== 1) bits.push(`wrong-lane ×${f.res} (R ${f.R}%${f.family ? `, ${f.family} resume` : ''})`);
   if (f.def !== 1) bits.push(`seniority ×${f.def}`);
-  return `<span title="final = (d/100) × Base × DmgType × Crit × Res × Def — settings in resume-lanes.json">Formula: ${esc(bits.join(' × '))} = <b>${r.score}</b></span><br>`;
+  if (f.roleFit !== 1) bits.push(`role-fit ×${f.roleFit}`);
+  return `<span title="Final score is capped by Base coverage. Evidence and semantic signals calibrate Base; remaining factors reflect stack breadth, folder curation, family fit, seniority, and role evidence.">Formula: ${esc(bits.join(' × '))} = <b>${r.score}</b></span><br>`;
+}
+
+function evidenceHtml(r) {
+  const evidence = (r.evidence ?? []).slice(0, 8);
+  if (!evidence.length) return '';
+  return `<details class="match-evidence"><summary>Resume evidence (${evidence.length} matched skills)</summary><ul>${evidence.map(item =>
+    `<li><b>${esc(item.skill)} · ${esc(item.strength)}</b>${(item.snippets ?? []).slice(0, 2).map(s => `<div>${esc(s)}</div>`).join('')}</li>`
+  ).join('')}</ul></details>`;
 }
 
 function sectionSkillsHtml(groups, fallback = []) {
@@ -936,9 +995,12 @@ export async function draftView(app, job) {
   <div><label>Resume to attach</label><div class="resume-picker">
    <input class="resume-search" type="search" data-resume-filter="resume-select-${app.id}" placeholder="Search resume name or folder…" aria-label="Search resumes" autocomplete="off" ${dis}>
    <div class="meta resume-search-count" data-resume-count>${ranked.length} resume(s) · search by name or folder</div>
-   <select id="resume-select-${app.id}" name="resume_folder" ${dis}>${opts}</select></div>
+   <select id="resume-select-${app.id}" name="resume_folder" ${dis}>${opts}</select>
+   <div class="resume-preview-row"><button type="button" class="small" onclick="previewResume(${Number(app.id)},this)">Preview resume</button><span class="meta">Opens a read-only visual preview</span></div>
+   <dialog class="resume-preview-dialog" data-resume-preview-dialog aria-label="Resume preview"><div class="resume-preview-head"><strong data-resume-preview-title>Resume preview</strong><button type="button" class="small" onclick="closeResumePreview(this)">Close</button></div><iframe class="resume-preview-frame" title="Selected resume preview" sandbox></iframe></dialog></div>
    <div class="kw">${chosen.why ? `<i>Why: ${esc(chosen.why)}</i><br>` : ''}${formulaLine(chosen)}${sectionSkillsHtml(sections, chosen.matched ?? [])}${chosen.related?.length ? `<br>Partial credit: ${chosen.related.map(esc).join(', ')}` : ''}<br>
-   Not found: ${(chosen.missing ?? []).map(k => `<span>${esc(k)}</span>`).join('') || '—'}</div></div>
+   Not found: ${(chosen.missing ?? []).map(k => `<span>${esc(k)}</span>`).join('') || '—'}${evidenceHtml(chosen)}</div>
+   <div class="resume-feedback"><button type="button" class="small" onclick="recordMatchFeedback(${Number(app.id)},this)">Confirm this is the right resume</button><span class="meta" data-match-feedback-status>Optional feedback improves matching benchmarks.</span></div></div>
   <div><label>To</label><input name="to_email" value="${esc(app.to_email)}" ${dis}>
    <label>CC</label>${ccPicker({ name: 'cc_emails', value: app.cc_emails ?? ccFor(app.to_email).join(', '), disabled: held, appId: app.id })}
    <label>Subject</label><input name="subject" value="${esc(app.subject)}" ${dis}></div>

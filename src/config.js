@@ -33,6 +33,8 @@ export const config = {
   // Matching gates
   minMatchScore: num(process.env.MIN_MATCH_SCORE, 40),   // best resume below this → no draft (logged as low_match)
   minJdSkills:   num(process.env.MIN_JD_SKILLS, 4),      // fewer known skills in the JD → draft marked "thin"
+  // Set RESUME_MATCH_STRATEGY=legacy to restore the pre-evidence score without code changes.
+  resumeMatchStrategy: String(process.env.RESUME_MATCH_STRATEGY ?? 'evidence').toLowerCase() === 'legacy' ? 'legacy' : 'evidence',
 
   // Sending: queue + pacing
   dryRun:                 bool(process.env.DRY_RUN, false),

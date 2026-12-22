@@ -1,5 +1,5 @@
 {
-  "_help": "How RUNE picks a resume (edits apply without a restart). Every resume gets a damage score anchored to weighted JD skill coverage. Stack evidence can adjust the score by at most 10% downward; family resistance can penalize a mismatched lane; senior/lead evidence and curated-folder factors are bounded. The final score is capped at JD keyword coverage, so no bonus can hide missing skills. Named resume files use their curated filename for family inference; configured numbered-folder families remain authoritative. Near-ties use local semantic similarity. Resume IDs are filenames without .docx for files directly in RESUMES_DIR, or folder numbers for legacy numbered subfolders. IDs in ignore are never used.",
+  "_help": "How RUNE picks a resume (edits apply without a restart). Every resume gets a damage score anchored to weighted JD skill coverage. Stack evidence can adjust the score by at most 10% downward; family resistance can penalize a mismatched lane; senior/lead evidence and curated-folder factors are bounded. The final score is capped at JD keyword coverage, so no bonus can hide missing skills. Named resume files use their curated filename for family inference; configured numbered-folder families remain authoritative. Near-ties use title lane matches, then local semantic similarity. Resume IDs are filenames without .docx for files directly in RESUMES_DIR, or folder numbers for legacy numbered subfolders. IDs in ignore are never used.",
   "default": "",
   "margin": 8,
   "tie_gap": 3,
@@ -46,7 +46,7 @@
     "app":   ["java", "j2ee", "spring boot", "spring", "spring security", "spring cloud", "microservices", "react", "angular", "node.js", "typescript", "javascript", "rest", "graphql", "hibernate", "kafka", "ibm mq", "jBPM", "c#"]
   },
 
-  "_lanes_help": "Title words per resume ID. For a .docx directly in RESUMES_DIR, the ID is its filename without .docx; for legacy numbered subfolders, use the number. 1 hit in the job title = d 110, 2+ hits = d 115.",
+  "_lanes_help": "Title phrases per resume ID. For a .docx directly in RESUMES_DIR, the ID is its filename without .docx; for legacy numbered subfolders, use the number. Named resumes without a configured lane use technical terms in their filename. The resume with the most title matches wins when final scores are within tie_gap; semantic similarity breaks equal match counts.",
   "lanes": {
     "1":  ["ai ml engineer", "ml engineer", "machine learning engineer", "mlops", "llmops", "applied ml", "ai engineer", "ai ml"],
     "2":  ["full stack ai", "ai full stack", "fullstack ai", "ai developer", "ai software engineer", "forward deployed", "fde"],

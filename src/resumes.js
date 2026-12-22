@@ -12,10 +12,12 @@ import { readdirSync, statSync, existsSync, readFileSync, writeFileSync, renameS
 import { basename, extname, join, resolve as resolvePath } from 'node:path';
 import { createHash } from 'node:crypto';
 import mammoth from 'mammoth';
+import * as cheerio from 'cheerio';
 import { config, ROOT } from './config.js';
 import { logEvent } from './db.js';
-import { jdWeights, extraSkillWeights, altGroups, matchOne, countTerms, countLiteralTerm, cleanJd, display, EMAIL_OMIT } from './matcher.js';
+import { jdWeights, extraSkillWeights, altGroups, matchOne, countTerms, countLiteralTerm, cleanJd, display, resumeEvidence, EMAIL_OMIT } from './matcher.js';
 import { groupResumeSkills } from './resume-sections.js';
+import { pickNearTie, titleLaneHits } from './resume-selection.js';
 
 // ── Library ───────────────────────────────────────────────────────────────────
 
@@ -39,6 +41,21 @@ export function listResumeFiles() {
 
 export function resumeLabel(folder) {
   return listResumeFiles().find(r => r.folder === String(folder))?.name ?? ( /^\d+$/.test(String(folder)) ? `Folder ${folder}` : String(folder ?? ''));
+}
+
+// Render a read-only browser preview of a resume. Mammoth converts DOCX structure
+// to HTML; keep only formatting tags it emits and discard all attributes so the
+// document cannot inject scripts, styles, or active links into the dashboard.
+export async function resumePreviewHtml(path) {
+  const { value } = await mammoth.convertToHtml({ path });
+  const $ = cheerio.load(`<div id="resume-preview">${value}</div>`);
+  const allowed = new Set(['div', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'ul', 'ol', 'li', 'strong', 'b', 'em', 'i', 'u', 'br', 'hr', 'blockquote']);
+  $('#resume-preview *').each((_, node) => {
+    const el = $(node);
+    if (!allowed.has(node.tagName?.toLowerCase())) { el.replaceWith(el.contents()); return; }
+    for (const attr of Object.keys(node.attribs ?? {})) el.removeAttr(attr);
+  });
+  return $('#resume-preview').html() ?? '';
 }
 
 async function loadResume(info) {
@@ -218,11 +235,11 @@ function firstPos(text, skill) {
 // Mentions in a "Preferred / Nice to have" section count for little, so a preferred skill never beats a required one.
 const FINANCE_JD = /fraud|payments?|cards?\b|transactions?|banking|\bbank\b|financial|fintech|amex|american express|credit/gi;
 const THEMES = [
-  { jd: /\b(?:lead|mentor|team leadership|technical lead)\b/gi,
+  { jd: /\b(?:lead|technical lead)\b/gi,
     need: [/\bjava\b/i],
-    cv: [/\bjava\b/i, /lead|mentor|team/i],
-    say: 'leading Java full-stack delivery, mentoring engineers, and building secure, scalable microservices' },
-  { jd: /\b(?:production|deploy\w*)\b[\s\S]{0,80}\bmodels?\b|\bmodels?\b[\s\S]{0,80}\b(?:production|deploy\w*)\b|predictive|classification/gi,
+    cv: [/\bjava\b/i, /\b(?:lead|led)\b/i],
+    say: 'leading Java development' },
+  { jd: /\b(?:production|deploy\w*)\b[^.\n]{0,80}\b(?:ml|machine learning|predictive|classification)?\s*models?\b|\b(?:ml|machine learning|predictive|classification)?\s*models?\b[^.\n]{0,80}\b(?:production|deploy\w*)\b|\b(?:predictive|classification)\s+models?\b/gi,
     cv: [/\bproduction\b/i, /\bmodels?\b/i], say: 'building production ML models', first: true },
   { jd: FINANCE_JD, cv: [/fraud/i, /payment/i], say: 'financial fraud and payment transaction pipelines', domain: true },
   { jd: FINANCE_JD, cv: [/fraud/i], say: 'fraud detection models', domain: true },
@@ -237,8 +254,8 @@ const THEMES = [
     cv: [/power ?bi/i, /architect/i], say: 'collaborating cross-functionally across architecture and Power BI reporting teams', collab: true },
   { jd: /\bpartner\w*|collaborat\w*|stakeholders?|cross-functional\w*/gi,
     cv: [/stakeholder|cross-functional|collaborat|partner/i], say: 'collaborating cross-functionally with business and engineering stakeholders', collab: true },
-  { jd: /\bcloud\b|mlops|ci\/cd|kubernetes|\bdeploy\w*/gi, cv: [/mlops|kubernetes|docker|sagemaker|azure ml|vertex|mlflow|kubeflow|ci\/cd/i],
-    say: 'deploying cloud-native architectures with MLOps' },
+  { jd: /\bmlops\b|\bmachine learning operations\b/gi, cv: [/\bmlops\b|mlflow|kubeflow|sagemaker|azure ml|vertex/i],
+    say: 'deploying ML systems with MLOps tools' },
   { jd: /\betl\b|data pipelines?|ingestion|data integration/gi, cv: [/\betl\b|data pipelines?|ingestion/i], say: 'building scalable ETL and data pipelines' },
   { jd: /generative|gen ?ai\b|\bllms?\b|\brag\b|large language/gi, cv: [/\bllms?\b|\brag\b|generative|langchain/i], say: 'LLM and RAG applications' },
   { jd: /agentic|ai agents?|multi-agent/gi, cv: [/agentic|ai agents?|multi-agent|langgraph|crewai|autogen/i], say: 'agentic AI workflows' },
@@ -267,12 +284,12 @@ function jdSections(jd) {
 
 const count = (re, text) => (text.match(re) || []).length;
 
-function backgroundFor(jd, resumeText) {
+export function backgroundFor(jd, resumeText) {
   const { req, pref } = jdSections(jd);
   const all = `${req}\n${pref}`;
   const hits = THEMES
     .map((t, i) => ({ ...t, i, weight: count(t.jd, req) + 0.25 * count(t.jd, pref) }))
-    .filter(t => t.weight > 0 && (t.need ?? []).every(re => re.test(all)) && t.cv.every(re => re.test(resumeText)));
+    .filter(t => t.weight >= 1 && (t.need ?? []).every(re => re.test(all)) && t.cv.every(re => re.test(resumeText)));
   const firstCollab = hits.find(t => t.collab);
   const usable = hits.filter(t => !t.collab || t === firstCollab);
   const first = usable.filter(t => t.first);
@@ -301,25 +318,25 @@ function lanes() {
   } catch { return fallback; }
 }
 
-// How many of a folder's lane phrases appear in the job title (whole words).
+// How many of a folder's lane phrases or named-file technical terms appear in the job title.
 const words = (s) => ` ${String(s ?? '').toLowerCase().replace(/[^a-z0-9+#]+/g, ' ').trim()} `;   // "AI/ML Engineer/AZ" → " ai ml engineer az "
 function laneHits(folder, title, cfg) {
-  const t = words(title);
-  return (cfg.lanes[folder] ?? []).filter(p => t.includes(words(p))).length;
+  return titleLaneHits(folder, title, cfg.lanes[folder] ?? []);
 }
 
 // Returns every resume, the chosen one first, each with its score, the skills behind it and why it was chosen.
-export async function rankResumes(jdText, title = '') {
+export async function rankResumes(jdText, title = '', { strategy = config.resumeMatchStrategy } = {}) {
   const library = await loadLibrary();
   if (!library.length) return { ranked: [], method: 'none', jdSkills: [] };
 
+  strategy = strategy === 'legacy' ? 'legacy' : 'evidence';
   const cfg = lanes();
-  const weights = jdWeights(title, jdText);
-  const extraSkills = extraSkillWeights(jdText);
+  const weights = jdWeights(title, jdText, { legacy: strategy === 'legacy' });
+  const extraSkills = extraSkillWeights(jdText, { legacy: strategy === 'legacy' });
   for (const [key, skill] of extraSkills) weights.set(key, skill.weight);
   const groups = altGroups(title, jdText, extraSkills);
   const jdVecs = await embed(chunk(cleanJd(jdText)));
-  const method = jdVecs ? 'weighted keywords + JD skill lists + AI tie-break' : 'weighted keywords + JD skill lists';
+  const method = `${strategy} matching${jdVecs ? ' + semantic calibration/tie-break' : ''}`;
   const skillName = key => extraSkills.get(key)?.label ?? display(key);
   const shown = (pairs) => pairs.map(([k]) => k).filter(k => !EMAIL_OMIT.has(k)).map(skillName);
 
@@ -334,14 +351,28 @@ export async function rankResumes(jdText, title = '') {
       const count = countLiteralTerm(r.text, skill.label);
       if (count) resumeTerms.set(key, count);
     }
-    const m = matchOne(weights, resumeTerms, groups);
+    const evidenceMap = new Map();
+    for (const [key] of weights) if (resumeTerms.has(key)) evidenceMap.set(key, resumeEvidence(r.text, key, skillName(key)));
+    const rawMatch = matchOne(weights, resumeTerms, groups);
+    const m = strategy === 'evidence' ? matchOne(weights, resumeTerms, groups, evidenceMap) : rawMatch;
     const sem = semanticScore(jdVecs, r.vecs);
+    const semanticShift = strategy === 'evidence' && sem !== null && m.score > 0
+      ? Math.max(-5, Math.min(5, (sem * 100 - m.score) * 0.10, Math.max(0, rawMatch.score - m.score))) : 0;
+    const base = Math.max(0, Math.min(100, m.score + semanticShift));
     const lane = laneHits(r.folder, title, cfg);
-    const f = damage({ base: m.score, folder: r.folder, lane, jobFams, jdClusters, resumeTerms: r.terms, resumeText: r.text, title, cfg });
+    const f = damage({ base, folder: r.folder, lane, jobFams, jdClusters, resumeTerms: r.terms, resumeText: r.text, title, cfg });
+    f.parts.strategy = strategy;
+    f.parts.rawKeyword = Math.round(rawMatch.score);
+    f.parts.evidenceKeyword = Math.round(m.score);
+    f.parts.semanticShift = Math.round(semanticShift * 10) / 10;
+    const evidence = [...new Set(m.matched.map(([key]) => key))].map(key => ({
+      skill: skillName(key), ...(evidenceMap.get(key) ?? { strength: 'basic', factor: 0.75, snippets: [] }),
+    })).slice(0, 20);
     return {
       folder: r.folder, name: r.name, path: r.path,
-      score: Math.min(100, Math.round(f.final)), final: f.final, keyword: Math.round(m.score),
-      semantic: sem === null ? null : Math.round(sem * 100), depth: m.depth, lane, formula: f.parts,
+      score: Math.min(100, Math.round(f.final)), final: f.final, keyword: Math.round(base), rawKeyword: Math.round(rawMatch.score),
+      evidenceKeyword: Math.round(m.score), semantic: sem === null ? null : Math.round(sem * 100), semanticShift: Math.round(semanticShift * 10) / 10,
+      evidence, depth: m.depth, lane, formula: f.parts,
       matched: shown(m.matched), missing: shown(m.missing),
       related: m.related.map(([k, via]) => `${display(k)} (via ${display(via)})`),
       background: backgroundFor(jdText, r.text),
@@ -351,7 +382,7 @@ export async function rankResumes(jdText, title = '') {
   }).sort((a, b) => b.final - a.final || b.depth - a.depth || a.folder.localeCompare(b.folder, undefined, { numeric: true, sensitivity: 'base' }));
 
   // Pick: your default folder unless another beats it by `margin` on the final score; otherwise the top
-  // scorer, with near-ties (within `tie_gap`) going to the higher AI similarity.
+  // scorer, with near-ties (within `tie_gap`) going to the title lane and then AI similarity.
   const top = scored[0];
   const def = scored.find(r => r.folder === String(cfg.default));
   let chosen;
@@ -359,9 +390,9 @@ export async function rankResumes(jdText, title = '') {
     chosen = def;
     chosen.why = def === top ? 'your default, and the best fit' : `your default; folder ${top.folder} led by only ${Math.round(top.final - def.final)} pts (needs ${cfg.margin})`;
   } else {
-    const close = scored.filter(r => top.final - r.final <= cfg.tie_gap);
-    chosen = close.sort((a, b) => (b.semantic ?? 0) - (a.semantic ?? 0) || b.final - a.final)[0];
-    chosen.why = close.length > 1 ? `near-tie with ${close.length - 1} other resume(s); decided by AI similarity` : 'best fit';
+    const pick = pickNearTie(scored, cfg.tie_gap);
+    chosen = pick.chosen;
+    chosen.why = pick.reason;
   }
   if (jobFam) chosen.why += ` · ${jobFam.toUpperCase()} job`;
 

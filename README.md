@@ -59,7 +59,7 @@ that, each check only opens postings newer than the last one it saw.
 
 | Tab | What's there |
 |---|---|
-| **Review** | **Priority** drafts (posted in the last 10 min) at the top, then emails **Held** by a vendor rule (with the reason and the buttons to resolve them), then **Standard** drafts, then the **queue** of approved emails waiting to send (with **Pull back**). Each draft shows a resume dropdown with every folder's match %, the JD skills the resume covers and misses, warnings, the editable email, and the full JD. |
+| **Review** | **Priority** drafts (posted in the last 10 min) at the top, then emails **Held** by a vendor rule (with the reason and the buttons to resolve them), then **Standard** drafts, then the **queue** of approved emails waiting to send (with **Pull back**). Each draft shows a resume dropdown with every folder's match %, the JD skills the resume covers and misses, warnings, the editable email, and the full JD. Use **Preview resume** beside the dropdown to inspect the currently selected `.docx` in a read-only window. |
 | **Applied** | Everything sent, skipped or failed: sent time, approved time, resume folder, match %, lock, location and recruiter. CSV download, plus `Sent_History.md` (each email's exact text and the full JD). |
 | **Vendors** | Add, edit or remove **permanent locks**. Shows every vendor you've emailed (sends, this week, last sent, folders sent, today's folder, lock) and the change history. |
 | **All scraped** | Every posting the bot saw, with its status and why it was kept or dropped. |
@@ -108,28 +108,37 @@ The bot reads `.docx` files placed directly in `RESUMES_DIR` and also supports t
 For example, `AI Resume.docx` appears as **AI Resume**. You can also keep numbered subfolders;
 those appear as **Folder 1**, **Folder 2**, and so on. Edited resumes are re-read automatically.
 
-**Match %** = the share of the JD's *weighted* skills that the resume also has (`src/matcher.js`, using the
-~300-skill list in `src/vocab.js` ported from the Python mailer). A skill counts more when it's in the job
-title (×2.5) or a "Required/Skills" section (×1.5); common ones (Python, SQL, "AI", "machine learning") count
-half, and skills only under "Preferred" count a quarter. Related tools earn partial credit (PyTorch toward
-TensorFlow), and "AWS or Azure" is satisfied by either. Terms missing from the vocabulary are also scored
-when found in explicit skill/technology lists or clauses such as "experience with X"; those terms are
-matched literally against each resume. nvoids' auto-generated `Keywords:` line and the recruiter's
-signature are ignored. Low-fit scraped postings retain their ranking and missing-keyword details in
-"All scraped"; older low-fit postings can be re-scored there with the current matcher.
+**Match %** uses the weighted skill coverage described in `src/matcher.js` and the skill data in
+`src/vocab.js`. Skills in the title receive ×2.5, required skills ×1.5, generic skills count half, and
+preferred-only skills count one quarter. Related skills can earn partial credit, and alternatives such as
+"AWS or Azure" count as one requirement. In the evidence strategy, a matched skill earns full credit when
+supported by an action or experience line, 92% for substantial resume context, and 75% when it appears only
+as a bare/listed term. When the local embedding model is available, semantic similarity can adjust the
+evidence score by at most five points; a positive adjustment only recovers part of an evidence discount and
+cannot raise the base above raw weighted keyword coverage. The parser also
+recognizes more requirement and preference headings. The old formula remains available by setting
+`RESUME_MATCH_STRATEGY=legacy` in `.env` and restarting RUNE.
+
+Use **Confirm this is the right resume** on a draft to save an explicit human label. This stores the JD,
+the confirmed resume ID, and rankings from both strategies locally in SQLite. Once you have confirmed a useful
+sample, run `npm run benchmark:matching` to compare top-1 accuracy, top-3 accuracy, and mean reciprocal rank.
+The benchmark compares the two ranking snapshots saved with each confirmed example; it reports that there
+are no labels until you record some. Low-fit scraped postings retain their ranking and missing-keyword
+details in "All scraped".
 
 The Review list keeps priority postings separate from standard ones. Priority is sorted by the best
 match across your resumes; Standard is sorted by posting time, newest first. The selected resume is
 shown alongside each posting.
 
-**Which resume is attached** is set in **`resume-lanes.json`** (edits apply without a restart). Among the
-resumes within `margin` (8) points of the best score, one whose *lane* matches the job title wins; otherwise
-your `default` folder (1) is kept; otherwise the top scorer, with near-ties going to the local AI model's
-similarity. Each draft shows *why* its resume was picked.
+**Which resume is attached** is set in **`resume-lanes.json`** (edits apply without a restart). If a
+`default` resume is configured, it stays selected unless another leads it by `margin` (8) points. Otherwise,
+resumes within `tie_gap` (3) points of the top score are compared by title lane matches, then by the local
+AI model's similarity, then by score. Named resumes without an explicit lane use technical terms in their
+filenames, such as Java, GCP or full stack. Each draft shows *why* its resume was picked.
 
 ## Files
 
-All in `data/` (gitignored): `nvoids-bot.db` (SQLite: jobs, applications, locks, audit, log),
+All in `data/` (gitignored): `nvoids-bot.db` (SQLite: jobs, applications, locks, match feedback, audit, log),
 `Sent_History.md` (human-readable record of every email sent), `models/` (the local AI
 model, about 90 MB), and `resume-cache/` (local extracted resume text and matching vectors,
 reused until a resume file changes). The resume cache stays on your computer. CSV downloads:

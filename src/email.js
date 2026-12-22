@@ -6,6 +6,7 @@ import nodemailer from 'nodemailer';
 import { config, emailConfigured, ROOT } from './config.js';
 import { now, getState, setState, logEvent } from './db.js';
 import { familyForTitle } from './resumes.js';
+import { countTerms } from './matcher.js';
 import { hasAmbiguousDelivery, isPreDeliveryTransportError, smtpErrorDetails } from './mail-delivery-policy.js';
 
 export const HISTORY_PATH = join(config.dataDir, 'Sent_History.md');
@@ -61,6 +62,7 @@ const isNoise = (p) => NOISE.test(p.trim()) || HAS_PLACE.test(p);
 const NAMES_ROLE = (s) => /\b(?:engineers?|engineering|developers?|architects?|scientists?|leads?|consultants?|analysts?|managers?|specialists?|programmers?|administrators?|fde|sre|devsecops|devops|experts?|directors?|researchers?)\b/i.test(s);
 
 function tidyPiece(p) {
+  const startsWithDotNet = /^\s*\.net\b/i.test(p);
   let s = p.trim()
     .replace(/^\s*(?:job\s*title|title|position|role|technology)\s*[:\-]\s*/i, '')
     .replace(/\s*@.*$/, '')                                                                                       // "… @ Location - Louisville"
@@ -72,11 +74,12 @@ function tidyPiece(p) {
     .replace(new RegExp(String.raw`\s*/\s*(?:${STATE_CODES})\s*$`), '');                                          // "AI/ML Engineer/AZ"
   s = s.replace(/["“”]/g, '');
   for (let i = 0; i < 5; i++) {   // leading filler: "Hiring for", "We are looking for a", "Job opening for", "Contract role of"
-    const next = s.replace(/^\s*(?:we\s+are|we're|i\s+am|urgent(?:ly)?|immediate(?:ly)?|hiring|need(?:ed)?|looking|requirement|job\s+openings?|openings?|only|for|of|an?|the|contract|role|position)\b[\s:,-]*/i, '');
+    const next = s.replace(/^\s*(?:we\s+are|we're|i\s+am|urgent(?:ly)?|immediate(?:ly)?|hiring|required|need(?:ed)?|looking|requirement|job\s+openings?|openings?|only|for|of|an?|the|contract|role|position)\b[\s:,-]*/i, '');
     if (next === s) break;
     s = next;
   }
-  return s.replace(/^[\s\-–:;,.|/_]+|[\s\-–:;,|/_]+$/g, '').trim();
+  const cleaned = s.replace(/^[\s\-–:;,.|/_]+|[\s\-–:;,|/_]+$/g, '').trim();
+  return startsWithDotNet && /^net\b/i.test(cleaned) ? `.${cleaned}` : cleaned;
 }
 
 // In the piece that names the role, drop logistics after the last role word: "Engineer-W2-Onsite.",
@@ -243,20 +246,25 @@ export function buildDraft(job, chosen, { thin = false } = {}) {
   // The skills sentence names tools and fields, not practices ("data quality", "data pipelines" belong in the
   // background line), and nothing the background line already says.
   const CONCEPT = /^(?:data (?:quality|governance|lineage|modeling|architecture|pipelines|migration|mesh|science|warehouse|lake|catalog)|metadata management|big data|batch processing|streaming|reconciliation|performance tuning|dimensional modeling|mdm|cdc|statistics|full-stack|distributed systems|microservices|unstructured data|information retrieval|model training|model deployment|model monitoring)$/i;
+  const STATE_ABBREVIATION = new RegExp(`^(?:${STATE_CODES})$`, 'i');
+  const LOW_SIGNAL = /^(?:git|agile|sdlc|jira)$/i;
+  const locationCities = new Set([job.location_jd, job.location_listed]
+    .map(loc => String(loc ?? '').split(',')[0].trim().toLowerCase()).filter(Boolean));
   const clean = (list) => {
-    let out = [...new Set(list.filter(k => !CONCEPT.test(k)).map(say))].filter(s => !inBackground(s));   // Power BI named in the background line isn't repeated
+    let out = [...new Set(list.filter(k => !CONCEPT.test(k) && !STATE_ABBREVIATION.test(k) && !LOW_SIGNAL.test(k) && !locationCities.has(k.toLowerCase())).map(say))].filter(s => !inBackground(s));   // Power BI named in the background line isn't repeated
     if (out.some(s => /^Azure \w/.test(s))) out = out.filter(s => s !== 'Azure'); // "Azure Databricks" already says Azure
     return out;
   };
-  // Skills the JD asks for that the resume has (JD order); topped up from the resume's own core skills
-  // (Python, SQL, …) when that gives fewer than 4. Every one is on the attached resume either way.
-  const raw = [...(chosen.matched ?? [])];
-  for (const k of chosen.core ?? []) {
-    if (clean(raw).length >= 4) break;
-    if (!raw.includes(k)) raw.push(k);
-  }
-  const skills = clean(raw).slice(0, 5);
   const title = withoutPlace(roleTitle(job), job);
+  // Put the role's primary stack first when it is supported by both the JD and resume.
+  const rolePriority = /\.net\b|\bdotnet\b/i.test(title) ? ['.NET', 'C#']
+    : /\bjava\b/i.test(title) ? ['Java', 'Spring Boot'] : [];
+  const priorityIndex = k => {
+    const i = rolePriority.findIndex(p => p.toLowerCase() === k.toLowerCase());
+    return i < 0 ? rolePriority.length : i;
+  };
+  const raw = [...(chosen.matched ?? [])].sort((a, b) => priorityIndex(a) - priorityIndex(b));
+  const skills = clean(raw).slice(0, 5);
   const kind = experienceKind(title, jdText);
   const client = clientName(job.jd_text);
   const first = firstName(job.recruiter_name, job.recruiter_email);
@@ -308,6 +316,7 @@ function placeStrings(job) {
     const p = String(raw ?? '').replace(/\s*[(|–-].*$/, '').replace(/,?\s*(?:USA|United States)$/i, '').trim();
     if (p.length < 4 || /^(?:remote|hybrid|onsite|on-site)\b/i.test(p)) continue;
     if (NAMES_ROLE(p) || AI_WORD.test(p)) continue;   // a mis-read "location" like "AI Engineer" is not a place
+    if (!p.includes(',') && countTerms(p).size) continue; // e.g. Spring, TX: "Spring" can be a technology
     const m = /^([A-Za-z .'-]{3,}?)\s*,?\s+([A-Za-z][A-Za-z ]+)$/.exec(p);
     out.add(p);
     if (m) { out.add(`${m[1]}, ${m[2]}`); out.add(`${m[1]} ${m[2]}`); }

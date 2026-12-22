@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { config, ROOT } from './config.js';
 import { db, getState, setState, logEvent } from './db.js';
 import { sendTestToSelf, verifyEmail, HISTORY_PATH, setCcEmails, getCcEmails, getCcContacts, addCcContact, removeCcContact } from './email.js';
-import { listResumeFiles, resumeSkillSections } from './resumes.js';
+import { listResumeFiles, resumeSkillSections, resumePreviewHtml, rankResumes } from './resumes.js';
 import { pollOnce, rescue, rematchLowMatch } from './pipeline.js';
 import { queueStatus, setSendingPaused } from './mailer.js';
 import { approve, cancelQueued, skip, resolveHold, setLock, removeLock, rematch, rematchAll, rematchSome, rematchStatus, stopRematch, editQueued, setDraftCc, setVendorStatus, addBlacklist, removeBlacklist } from './actions.js';
@@ -160,7 +160,33 @@ export function startServer() {
     if (!candidate) return res.json({ ok: false, error: 'This resume is not in the current match list' });
     const skills = candidate.matched ?? [];
     const sections = await resumeSkillSections(resume.path, skills);
-    res.json({ ok: true, sections, skills });
+    res.json({ ok: true, sections, skills, evidence: candidate.evidence ?? [] });
+  });
+  app.get('/api/resume-preview/:id', async (req, res) => {
+    const a = appById(req.params.id);
+    const folder = String(req.query.folder ?? '');
+    const resume = listResumeFiles().find(r => r.folder === folder);
+    const ranked = a ? JSON.parse(a.ranking_json || '[]') : [];
+    if (!a || !resume || !ranked.some(r => String(r.folder) === folder)) {
+      return res.status(404).type('text').send('Resume preview is unavailable.');
+    }
+    try {
+      const content = await resumePreviewHtml(resume.path);
+      const title = esc(resume.name);
+      res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>
+        *{box-sizing:border-box}body{margin:0;padding:28px;background:#e8eceb;color:#202725;font:14px/1.5 Arial,Helvetica,sans-serif}
+        .page{max-width:850px;min-height:100vh;margin:0 auto;padding:56px 64px;background:#fff;box-shadow:0 3px 20px #0002;overflow-wrap:anywhere}
+        h1,h2,h3,h4,h5,h6{line-height:1.2;margin:1.1em 0 .45em}p{margin:.45em 0}ul,ol{padding-left:24px}li{margin:.16em 0}
+        table{width:100%;border-collapse:collapse;margin:.7em 0}td,th{padding:5px 7px;border:1px solid #bbb;vertical-align:top}
+        blockquote{margin-left:0;padding-left:14px;border-left:3px solid #bbb;color:#444}hr{border:0;border-top:1px solid #bbb;margin:1em 0}
+        @media(max-width:600px){body{padding:0}.page{padding:28px 22px;box-shadow:none}}
+      </style></head><body><main class="page">${content || '<p>This resume has no previewable text.</p>'}</main></body></html>`);
+    } catch (e) {
+      logEvent('warn', 'resume_preview_failed', a.job_id, `Could not render resume preview ${resume.name}: ${e.message}`);
+      res.status(500).type('text').send('Could not create a preview for this resume.');
+    }
   });
   app.get('/api/status/:id', (req, res) => {
     const a = appById(req.params.id);
@@ -221,6 +247,34 @@ export function startServer() {
   app.post('/api/cancel/:id', ok(req => { cancelQueued(req.params.id); }));
   app.post('/api/edit-queued/:id', ok(req => { editQueued(req.params.id, req.body ?? {}); }));
   app.post('/api/draft-cc/:id', ok(req => setDraftCc(req.params.id, req.body?.emails)));
+  app.post('/api/match-feedback/:id', ok(async req => {
+    const a = appById(req.params.id);
+    if (!a) throw new Error('Draft not found');
+    const job = jobById(a.job_id);
+    const expected = String(req.body?.expected_folder ?? '');
+    const available = listResumeFiles().some(r => r.folder === expected);
+    const storedRanking = JSON.parse(a.ranking_json || '[]');
+    if (!available || !storedRanking.some(r => String(r.folder) === expected)) throw new Error('Choose a resume from this job’s match list first');
+    const jd = job?.jd_text || job?.title || '';
+    const [legacy, evidence] = await Promise.all([
+      rankResumes(jd, job?.title ?? '', { strategy: 'legacy' }),
+      rankResumes(jd, job?.title ?? '', { strategy: 'evidence' }),
+    ]);
+    const stamp = new Date().toISOString();
+    db.prepare(`INSERT INTO resume_match_feedback
+      (application_id, job_id, job_title, jd_text, expected_folder, initial_predicted, strategy_at_feedback,
+       legacy_ranking_json, evidence_ranking_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(application_id) DO UPDATE SET expected_folder=excluded.expected_folder,
+       initial_predicted=excluded.initial_predicted, strategy_at_feedback=excluded.strategy_at_feedback,
+       legacy_ranking_json=excluded.legacy_ranking_json, evidence_ranking_json=excluded.evidence_ranking_json,
+       updated_at=excluded.updated_at`)
+      .run(a.id, a.job_id, job?.title ?? '', jd, expected, String(storedRanking[0]?.folder ?? a.resume_folder),
+        config.resumeMatchStrategy, JSON.stringify(legacy.ranked), JSON.stringify(evidence.ranked), stamp, stamp);
+    logEvent('info', 'match_feedback', a.job_id, `Recorded confirmed resume match for application ${a.id}`,
+      { application_id: a.id, expected_folder: expected, predicted_folder: storedRanking[0]?.folder ?? a.resume_folder });
+    return { expected_folder: expected, feedback_saved: true };
+  }));
   app.post('/api/hold/:id', ok(req => { resolveHold(req.params.id, String(req.body?.decision ?? '')); }));
   app.post('/api/locks', ok(req => { setLock(req.body ?? {}); }));
   app.post('/api/locks/:id/delete', ok(req => { removeLock(req.params.id); }));
