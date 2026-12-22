@@ -12,6 +12,7 @@ export const RELATED_PAIRS = [["azure data factory","microsoft fabric",0.5],["az
 
 // Java / cloud skills added for the Java (5, 7) and Cloud (6) resumes.
 VOCAB.push(
+  ['.NET', ['dotnet', '.net framework', '.net core', 'asp.net']],
   ['Spring Boot', ['springboot', 'spring-boot']], ['Spring', ['spring framework']],
   ['Hibernate', ['jpa']], ['Angular', ['angularjs']], ['Maven', ['apache maven']], ['JUnit', ['junit 4', 'junit 5']],
   ['Ansible', []], ['Datadog', []], ['Splunk', []], ['OpenShift', []],

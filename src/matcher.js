@@ -67,25 +67,33 @@ export function cleanJd(jd) {
 }
 
 // The JD split into what it requires and what it only prefers.
-const REQ_START = /^\s*(?:mandatory|required|must[- ]haves?|key|primary|core|technical|minimum)?\s*(?:skills?|requirements?|qualifications?|must[- ]haves?)\b[^\n]{0,60}$/i;
-const PREF_START = /^\s*(?:preferred|nice[- ]to[- ]have|good[- ]to[- ]have|desired|desirable|bonus|plus)\b/i;
-const OTHER_START = /^\s*(?:responsibilit|duties|about|benefits|job description|role|overview|summary|what you)/i;
-function zones(jd) {
+const HEADING_PREFIX = /^\s*(?:[-*•]|\d+[.)])?\s*/;
+const LEGACY_REQ_START = /^\s*(?:mandatory|required|must[- ]haves?|key|primary|core|technical|minimum)?\s*(?:skills?|requirements?|qualifications?|must[- ]haves?)\b[^\n]{0,60}$/i;
+const LEGACY_PREF_START = /^\s*(?:preferred|nice[- ]to[- ]have|good[- ]to[- ]have|desired|desirable|bonus|plus)\b/i;
+const LEGACY_OTHER_START = /^\s*(?:responsibilit|duties|about|benefits|job description|role|overview|summary|what you)/i;
+const REQ_START = /^\s*(?:(?:mandatory|required|must[- ]haves?|key|primary|core|technical|minimum|essential)\s+)*(?:skills?|requirements?|qualifications?|experience|required|mandatory|must[- ]haves?|what (?:you(?:'ll| will)?|we) (?:need|bring)|what we(?:'re| are) looking for)\b[^\n]{0,100}$/i;
+const PREF_START = /^\s*(?:(?:preferred|nice[- ]to[- ]have|good[- ]to[- ]have|desired|desirable|bonus|plus)(?:\s+(?:skills?|qualifications?|experience|requirements?))?|what (?:would be|we'd love))\b/i;
+const OTHER_START = /^\s*(?:responsibilit|duties|about|benefits|job description|role|overview|summary|what you(?:'ll| will) do|who you are|the role)\b/i;
+function zones(jd, legacy = false) {
+  const reqStart = legacy ? LEGACY_REQ_START : REQ_START;
+  const prefStart = legacy ? LEGACY_PREF_START : PREF_START;
+  const otherStart = legacy ? LEGACY_OTHER_START : OTHER_START;
   const req = [], pref = [], body = [];
   let zone = 'body';
   for (const l of jd.split('\n')) {
-    if (PREF_START.test(l)) zone = 'pref';
-    else if (REQ_START.test(l)) zone = 'req';
-    else if (OTHER_START.test(l)) zone = 'body';
+    const heading = legacy ? l : l.replace(HEADING_PREFIX, '').replace(/’/g, "'").trim().replace(/\s+/g, ' ');
+    if (prefStart.test(heading)) zone = 'pref';
+    else if (reqStart.test(heading)) zone = 'req';
+    else if (otherStart.test(heading)) zone = 'body';
     (zone === 'req' ? req : zone === 'pref' ? pref : body).push(l);
   }
   return { req: req.join('\n'), pref: pref.join('\n'), body: body.join('\n') };
 }
 
 // Skill → weight for every recognised skill in the posting.
-export function jdWeights(title, jdText) {
+export function jdWeights(title, jdText, { legacy = false } = {}) {
   const jd = cleanJd(jdText);
-  const z = zones(jd);
+  const z = zones(jd, legacy);
   const inTitle = countTerms(title);
   const inReq = countTerms(z.req), inPref = countTerms(z.pref), inBody = countTerms(z.body);
   const weights = new Map();
@@ -106,8 +114,9 @@ const REQUIRED_LIST_HEADER = /^(required|mandatory|must[- ]have|preferred|nice[-
 const SKILL_INTRO = /^(?:(?:strong|solid|hands-on|practical)\s+)*(?:experience|proficiency|knowledge|expertise|familiarity)\s+(?:with|in|of)\s+/i;
 const SKILL_STOP = new Set([
   'ability', 'bachelor degree', "bachelor's degree", 'communication', 'collaboration', 'documentation',
-  'experience', 'leadership', 'problem solving', 'teamwork', 'years',
+  'consuming', 'developing', 'experience', 'leadership', 'problem solving', 'storages', 'teamwork', 'years',
 ]);
+const STATE_CODES = new Set('AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC'.split(' '));
 const NON_SKILL = /\b(?:\d+\+?\s+(?:years?|months?)\s+(?:of\s+)?experience|communication\s+skills?|authorized\s+to\s+work|work\s+authorization|citizenship|visa\s+sponsorship|security\s+clearance)\b/i;
 
 function literalTermPattern(term, flags = 'g') {
@@ -120,7 +129,7 @@ export function countLiteralTerm(text, term) {
 }
 
 // Capture unlisted terms from explicit skill lists and "experience with X" clauses.
-export function extraSkillWeights(jdText) {
+export function extraSkillWeights(jdText, { legacy = false } = {}) {
   const out = new Map();
   let required = false, preferred = false, inSkills = false;
   const addList = (raw) => {
@@ -128,11 +137,12 @@ export function extraSkillWeights(jdText) {
       .split(/\s*(?:[,;|]|\s+\/\s+)\s*|\s+(?:and|or)\s+/i);
     for (let piece of pieces) {
       piece = piece.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '')
+        .replace(/^(?:and|or)\s+/i, '')
         .replace(/\s*\([^)]*\)\s*$/, '')
         .replace(/^[\s,;:•\-–—]+|[\s,;:•\-–—.]+$/g, '')
         .trim();
       const words = piece.split(/\s+/).filter(Boolean);
-      if (!piece || words.length > 6 || NON_SKILL.test(piece) || SKILL_STOP.has(piece.toLowerCase()) || countTerms(piece).size) continue;
+      if (!piece || words.length > 6 || STATE_CODES.has(piece.toUpperCase()) || NON_SKILL.test(piece) || SKILL_STOP.has(piece.toLowerCase()) || countTerms(piece).size) continue;
       const normalized = normalize(piece).replace(/[^\w+#.]+/g, ' ').trim().replace(/\s+/g, ' ');
       if (!normalized) continue;
       const key = `unknown:${normalized}`;
@@ -145,12 +155,16 @@ export function extraSkillWeights(jdText) {
   for (const line of cleanJd(jdText).split('\n')) {
     const text = line.trim();
     if (!text) continue;
-    if (PREF_START.test(text)) { preferred = true; required = false; }
-    else if (REQ_START.test(text)) { required = true; preferred = false; }
-    if (OTHER_START.test(text)) { inSkills = false; continue; }
+    const heading = legacy ? text : text.replace(HEADING_PREFIX, '').replace(/’/g, "'").trim().replace(/\s+/g, ' ');
+    const prefStart = legacy ? LEGACY_PREF_START : PREF_START;
+    const reqStart = legacy ? LEGACY_REQ_START : REQ_START;
+    const otherStart = legacy ? LEGACY_OTHER_START : OTHER_START;
+    if (prefStart.test(heading)) { preferred = true; required = false; }
+    else if (reqStart.test(heading)) { required = true; preferred = false; }
+    if (otherStart.test(heading)) { inSkills = false; continue; }
 
-    const header = SKILL_HEADER.exec(text);
-    const requiredHeader = REQUIRED_LIST_HEADER.exec(text);
+    const header = SKILL_HEADER.exec(heading);
+    const requiredHeader = REQUIRED_LIST_HEADER.exec(heading);
     if (header || requiredHeader) {
       const qualifier = (header?.[1] ?? requiredHeader?.[1] ?? '').toLowerCase();
       const label = (header?.[3] ?? '').toLowerCase();
@@ -162,10 +176,15 @@ export function extraSkillWeights(jdText) {
       continue;
     }
 
+    if (!legacy && (PREF_START.test(heading) || REQ_START.test(heading)) && heading.length <= 120 && !/[.!?]/.test(heading)) {
+      inSkills = true;
+      continue;
+    }
+
     for (const match of text.matchAll(/\b(?:experience|proficiency|knowledge|expertise|familiarity)\s+(?:with|in|of)\s+([^.;!?]+)/gi)) {
       addList(match[1]);
     }
-    for (const match of text.matchAll(/\b(?:must have|required|proficient in)\s+([^.;!?]+)/gi)) {
+    for (const match of text.matchAll(/\b(?:must have\s*:?[ \t]*|required(?: skills?| technologies?)?\s*:[ \t]*|proficient in\s+)([^.;!?]+)/gi)) {
       addList(match[1]);
     }
 
@@ -202,19 +221,22 @@ export function altGroups(title, jdText, extraSkills = new Map()) {
 }
 
 // resumeTerms: Map skill → mentions in the resume.
-export function matchOne(weights, resumeTerms, groups = []) {
+export function matchOne(weights, resumeTerms, groups = [], evidence = null) {
   const grouped = new Set(groups.flatMap(g => [...g]));
   let total = 0, got = 0, depth = 0;
   const matched = [], missing = [], related = [];
   for (const [k, w] of weights) {
     if (grouped.has(k)) continue;
     total += w;
-    if (resumeTerms.has(k)) { matched.push([k, w]); got += w; depth += w * Math.log(1 + resumeTerms.get(k)); continue; }
+    if (resumeTerms.has(k)) {
+      const credit = w * (evidence?.get(k)?.factor ?? 1);
+      matched.push([k, credit]); got += credit; depth += credit * Math.log(1 + resumeTerms.get(k)); continue;
+    }
     missing.push([k, w]);
     const opts = RELATED.get(k);
     if (!opts) continue;
     let best = null;
-    for (const [via, credit] of opts) if (resumeTerms.has(via) && (!best || credit > best[1])) best = [via, credit];
+    for (const [via, credit] of opts) if (resumeTerms.has(via) && (!best || credit * (evidence?.get(via)?.factor ?? 1) > best[1])) best = [via, credit * (evidence?.get(via)?.factor ?? 1)];
     if (best) { got += w * best[1]; related.push([k, best[0], w * best[1]]); }
   }
   for (const g of groups) {
@@ -224,8 +246,11 @@ export function matchOne(weights, resumeTerms, groups = []) {
     total += gw;
     const present = members.filter(k => resumeTerms.has(k));
     if (present.length) {
-      const best = present.sort((a, b) => weights.get(b) - weights.get(a))[0];
-      matched.push([best, gw]); got += gw; depth += gw * Math.log(1 + resumeTerms.get(best));
+      const best = present.sort((a, b) =>
+        weights.get(b) * (evidence?.get(b)?.factor ?? 1) - weights.get(a) * (evidence?.get(a)?.factor ?? 1)
+      )[0];
+      const effective = gw * (evidence?.get(best)?.factor ?? 1);
+      matched.push([best, effective]); got += effective; depth += effective * Math.log(1 + resumeTerms.get(best));
     } else {
       missing.push([members.sort((a, b) => weights.get(b) - weights.get(a))[0], gw]);
     }
@@ -236,3 +261,37 @@ export function matchOne(weights, resumeTerms, groups = []) {
 }
 
 export const display = (key) => TERMS.get(key)?.display ?? key;
+
+// Evidence supports a skill match when it appears in experience/project context,
+// rather than only in a compact skills list. Keep excerpts for human review.
+const ACTION_EVIDENCE = /\b(?:architected|automated|built|configured|created|deployed|designed|developed|engineered|implemented|improved|integrated|led|maintained|migrated|optimized|optimised|owned|reduced|refactored|shipped|supported|trained|delivered|managed|used|utilized|utilised|experience|proficient|expertise)\b/i;
+const SKILLS_HEADING = /^\s*(?:technical\s+)?(?:skills?|technologies|tools|tech stack|core competencies)\s*:?\s*$/i;
+function lineEvidence(line) {
+  if (SKILLS_HEADING.test(line.trim())) return 'basic';
+  if (line.length >= 30 && ACTION_EVIDENCE.test(line)) return 'strong';
+  if (line.trim().split(/\s+/).length >= 9 && line.length >= 55) return 'moderate';
+  return 'basic';
+}
+export function resumeEvidence(text, key, label = display(key)) {
+  const raw = String(text ?? '').replace(/\r/g, '');
+  const normalized = normalize(raw);
+  const term = TERMS.get(key);
+  const re = term?.re ?? literalTermPattern(label);
+  re.lastIndex = 0;
+  const strengths = { strong: 1, moderate: 0.92, basic: 0.75 };
+  let best = null;
+  const snippets = [];
+  for (const match of normalized.matchAll(re)) {
+    const at = match.index;
+    const start = normalized.lastIndexOf('\n', at) + 1;
+    const endAt = normalized.indexOf('\n', at);
+    const end = endAt < 0 ? normalized.length : endAt;
+    const line = raw.slice(start, end).trim();
+    if (!line) continue;
+    const strength = lineEvidence(line);
+    if (!best || strengths[strength] > strengths[best]) best = strength;
+    if (snippets.length < 2 && !snippets.includes(line)) snippets.push(line.slice(0, 240));
+  }
+  const strength = best ?? 'basic';
+  return { strength, factor: strengths[strength], snippets };
+}

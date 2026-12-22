@@ -126,6 +126,22 @@ CREATE TABLE IF NOT EXISTS vendor_status (
   note        TEXT,
   updated_at  TEXT NOT NULL
 );
+
+-- Explicitly user-confirmed resume choices for comparing matcher strategies.
+CREATE TABLE IF NOT EXISTS resume_match_feedback (
+  id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  application_id        INTEGER NOT NULL UNIQUE REFERENCES applications(id),
+  job_id                INTEGER NOT NULL REFERENCES jobs(id),
+  job_title             TEXT NOT NULL,
+  jd_text               TEXT NOT NULL,
+  expected_folder       TEXT NOT NULL,
+  initial_predicted     TEXT,
+  strategy_at_feedback  TEXT NOT NULL,
+  legacy_ranking_json   TEXT NOT NULL,
+  evidence_ranking_json TEXT NOT NULL,
+  created_at            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL
+);
 `);
 
 // Older databases from the first version: add any column that is missing.

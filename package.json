@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node src/index.js",
     "once": "node src/index.js --once",
+    "benchmark:matching": "node src/benchmark.js",
     "test": "node --test"
   },
   "dependencies": {

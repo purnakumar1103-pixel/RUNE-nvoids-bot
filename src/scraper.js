@@ -64,6 +64,41 @@ export function decodeCfEmail(hex) {
 }
 
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+const POST_LINK = /^https?:\/\/(?:jobs?\.)?nvoids\.com\/(?:j|job)_details\.jsp\?/i;
+const SHORT_LINK = /^https?:\/\/bit\.ly\//i;
+const BLOCK_TAGS = new Set(['p', 'div', 'li', 'ul', 'ol', 'section', 'article', 'tr', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
+// Cheerio's .text() joins adjacent <li> and <p> elements without spaces. Preserve
+// their boundaries so "Java</li><li>Spring" remains two scannable skills.
+function htmlText(node) {
+  if (!node) return '';
+  if (node.type === 'text') return node.data ?? '';
+  if (node.name === 'br') return '\n';
+  const content = (node.children ?? []).map(htmlText).join('');
+  return BLOCK_TAGS.has(node.name) ? `\n${content}\n` : content;
+}
+
+function cleanPost(raw) {
+  let lines = String(raw ?? '').replace(/\r/g, '').replace(/ /g, ' ')
+    .split('\n').map(l => l.replace(/\s+/g, ' ').trim());
+  while (lines.length && (!lines[0] || POST_LINK.test(lines[0]) || SHORT_LINK.test(lines[0]))) lines.shift();
+
+  // The site's mail header is separate from the recruiter's actual posting.
+  const from = lines.findIndex((l, i) => i < 8 && /^From:\s*$/i.test(l));
+  if (from >= 0) {
+    const reply = lines.findIndex((l, i) => i > from && i < from + 12 && /^Reply to\s*:/i.test(l));
+    if (reply >= 0) lines = lines.slice(reply + 1);
+  }
+
+  // nvoids appends Keywords, the title, email and permalinks after the post.
+  const footerLink = lines.findLastIndex(l => POST_LINK.test(l));
+  if (footerLink >= 0) {
+    const keywords = lines.findLastIndex((l, i) => i < footerLink && i >= footerLink - 10 && /^Keywords?:\s*/i.test(l));
+    if (keywords >= 0) lines = lines.slice(0, keywords);
+  }
+  lines = lines.filter(l => !POST_LINK.test(l) && !SHORT_LINK.test(l));
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
 
 // Turns every obfuscated email in the fragment back into plain text, in place.
 function deobfuscate($) {
@@ -133,7 +168,12 @@ export async function fetchJobDetail(url) {
     if (!alt || !/HTTP (404|410|500)/.test(e.message)) throw e;
     html = await fetchText(alt);
   }
-  return parseJobDetail(html);
+  try { return parseJobDetail(html); }
+  catch (e) {
+    const alt = otherDetailUrl(url);
+    if (!alt || !/not available or removed/i.test(e.message)) throw e;
+    return parseJobDetail(await fetchText(alt));
+  }
 }
 
 export function parseJobDetail(html) {
@@ -141,11 +181,10 @@ export function parseJobDetail(html) {
   // "View All" links carry the poster's address in plain text (old layout): read them before decoding.
   const linkEmails = $('a[href*="job_email.jsp?email="]').toArray().map(a => decodeURIComponent(($(a).attr('href') ?? '').split('email=')[1] ?? '').trim());
   deobfuscate($);
-  const scope = $('#outer table').length ? $('#outer table') : $('table').length ? $('table') : $('body');
-  const cells = scope.find('td').toArray().map(td => {
-    $(td).find('br').replaceWith('\n');
-    return $(td).text().replace(/ /g, ' ');
-  });
+  const scope = $('#outer table').first().length ? $('#outer table').first() : $('table').first();
+  const cells = scope.length
+    ? scope.find('td').toArray().filter(td => $(td).closest('table')[0] === scope[0]).map(htmlText)
+    : [];
   const all = cells.join('\n');
 
   const ok = (e) => e && EMAIL_RE.test(e) && !SITE_EMAIL.test(e);
@@ -154,13 +193,17 @@ export function parseJobDetail(html) {
   const recruiterEmail = ([replyTo, emailCell.match(EMAIL_RE)?.[0], ...linkEmails, ...(all.match(new RegExp(EMAIL_RE.source, 'gi')) ?? [])]
     .find(ok) ?? '').trim().toLowerCase();
 
-  // Posts with a From:/Job Description header (new layout's richer posts) → the text after the heading.
-  // Plain posts (every post in the old layout, and some today) → all cells, as the bot has always read them.
-  const fromBlock = /From:\s*([\s\S]*?)(?:Reply to:|Job Description)/i.exec(all)?.[1] ?? '';
+  // The longest cell after the Email row holds the post. Do not start at a
+  // "Job Description" heading: visa and role requirements can appear before it.
+  const emailIndex = cells.findIndex(c => /^\s*Email:/i.test(c));
+  const candidates = cells.slice(emailIndex >= 0 ? emailIndex + 1 : 0)
+    .filter(c => !/^\s*View All\s*$/i.test(c) && !(c.length < 80 && TIME_RE.test(c.trim())));
+  const postRaw = candidates.sort((a, b) => b.length - a.length)[0] ?? htmlText($('body')[0]);
+  const fromBlock = /From:\s*([\s\S]*?)(?:Reply to:|Job Description)/i.exec(postRaw)?.[1] ?? '';
   const fromLines = fromBlock.split('\n').map(l => l.trim().replace(/,$/, '')).filter(l => l && !EMAIL_RE.test(l));
-  const jdIdx = all.search(/Job Description\s*-?/i);
-  const jd = (jdIdx >= 0 ? all.slice(jdIdx).replace(/^Job Description\s*-?\s*/i, '') : all)
-    .split('\n').map(l => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const jd = cleanPost(postRaw);
+  if (/^This page is not available or removed\.?$/i.test(jd)) throw new Error('Job page is not available or removed');
+  if (jd.length < 60) throw new Error(`Job description is too short to scan (${jd.length} characters)`);
 
   return {
     recruiter_email: recruiterEmail,
@@ -185,11 +228,17 @@ export function signatureName(jd) {
 // nvoids' own location column is often wrong ("Rockville, Utah" for Rockville MD), so we also
 // pull a location from the JD text and log both.
 export function extractLocation(jd) {
-  const labelled = /(?:^|\n)\s*(?:Location|Job Location|Work Location)\s*[:\-–]\s*([^\n]{2,80})/i.exec(jd)?.[1];
-  if (labelled) return labelled.trim();
-  const cityState = /(?:^|\n)\s*([A-Z][A-Za-z .'-]{2,30},\s*(?:[A-Z]{2}|[A-Z][a-z]+(?: [A-Z][a-z]+)?))\s*(?:\(|\n|$)/.exec(jd.slice(0, 600))?.[1];
+  const labelled = /(?:^|\n)[ \t]*(?:Location|Job Location|Work Location)[ \t]*[:\-–][ \t]*([^\n]*)/i.exec(jd);
+  const labelledValue = (labelled?.[1]?.trim() || (labelled ? jd.slice(labelled.index + labelled[0].length).split('\n').map(l => l.trim()).find(Boolean) : '')) ?? '';
+  if (labelledValue) {
+    const city = /\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s+location\b/.exec(labelledValue)?.[1];
+    return (city || labelledValue).slice(0, 80);
+  }
+  const cityState = /(?:^|\n)\s*([A-Z][A-Za-z .'-]{2,30},\s*(?:[A-Z]{2}|[A-Z][a-z]+(?: [A-Z][a-z]+)?))(?=\s*(?:\/|\(|\n|$))/.exec(jd.slice(0, 600))?.[1];
   if (cityState) return cityState.trim();
-  if (/\b(100%\s*)?remote\b/i.test(jd.slice(0, 800))) return 'Remote';
+  const opening = jd.slice(0, 800);
+  if (!/\b(?:no|not|non[- ]?)\s*remote\b|\bremote\s+(?:not|unavailable|prohibited)\b/i.test(opening)
+      && /\b(100%\s*)?remote\b/i.test(opening)) return 'Remote';
   return '';
 }
 
